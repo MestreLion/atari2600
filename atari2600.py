@@ -23,7 +23,7 @@ import pygame  # noqa
 ##########################################################################################
 # Constants
 
-# CRT / NTSC specs, in scanlines
+# NTSC specs, in scanlines
 SCANLINES      = 262  # Per frame, simplified
 VERTICAL_SYNC  =   3  # Standard required by NTSC/PAL
 VERTICAL_BLANK =  37  # Convention
@@ -34,14 +34,18 @@ SAFE_SCANLINES = 192  # Recommendation
 # VERTICAL_BLANK =  45
 # SAFE_SCANLINES = 228
 
-# TIA
+# TIA / CRT
 SCANLINE_TICKS = 228  # Hardwired, both NTSC and PAL
 HORIZONTAL_BLANK = 68  # Simplified
 SAFE_AREA = (SCANLINE_TICKS - HORIZONTAL_BLANK, SAFE_SCANLINES)  # (160, 192)
 OVERSCAN = max(0, SCANLINES - VERTICAL_SYNC - VERTICAL_BLANK - SAFE_SCANLINES)  # 30 / 45
+MAX_SCANLINES = SCANLINES + 100  # 362. CRT forced VSYNC, arbitrary. 342 in Stella
 
 # 6507 CPU
 OPCODES_COUNT = 256
+
+# Atari 2600 / Bus
+COLOR_CLOCK_RATIO = 3  # Hardwired CPU clock divisor, 3.58 MHz master to TIA vs 1.19 MHz to 6507
 
 # Output / Pygame
 FPS = 60
@@ -278,18 +282,21 @@ class Cpu6507:
 
 
 class Tia:
+    """Television Interface Adaptor and the TV itself"""
     def __init__(self, palette: list[tuple[int, int, int]]):
-        self.palette = palette
+        # TV behavior, real TIA has no framebuffer or scanline counter
         self.framebuffer = bytearray(160 * 192 * 3)
+        self.frame_ready = False
+        self.beam_y = 0
 
         # Beam & Sync State
         self.beam_x = 0
-        self.beam_y = 0
         self.wsync = False
         self.vsync = False
         self.vblank = False
 
         # Colors & Graphics Registers
+        self.palette = palette
         self.colubk = 0
         self.colup0 = 0
         self.grp0 = 0
@@ -319,6 +326,8 @@ class Tia:
         """0x00: VSYNC (W): pulls beam up on edge rise"""
         new_vsync = bool(val & 0x02)
         if new_vsync and not self.vsync:
+            # TODO: should wait for 3 full scanlines (and/or?) falling edge
+            self.frame_ready = True
             self.beam_y = 0
         self.vsync = new_vsync
 
@@ -348,14 +357,14 @@ class Tia:
         self.write_table[reg & 0x3F](val)
 
     # --- 3 Color Clocks Per CPU Cycle ---
-    def tick_3(self):
+    def tick(self, cycles: int):
         fb = self.framebuffer
         beam_x = self.beam_x
         beam_y = self.beam_y
         bg_rgb = (0, 0, 0) if self.vblank else self.palette[self.colubk >> 1]
         p0_rgb = self.palette[self.colup0 >> 1]
 
-        for _ in range(3):
+        for _ in range(cycles):
             if HORIZONTAL_BLANK <= beam_x < SCANLINE_TICKS and 40 <= beam_y < 232:
                 px = beam_x - HORIZONTAL_BLANK
                 py = beam_y - 40
@@ -374,8 +383,13 @@ class Tia:
             beam_x += 1
             if beam_x == SCANLINE_TICKS:
                 beam_x = 0
-                beam_y = (beam_y + 1) % SCANLINES
+                beam_y += 1
                 self.wsync = False
+
+            if beam_y >= MAX_SCANLINES:
+                # Force new frame as if TV issued it
+                self.frame_ready = True
+                beam_y = 0
 
         self.beam_x = beam_x
         self.beam_y = beam_y
@@ -455,9 +469,11 @@ class Atari2600:
         riot = self.riot
         cpu = self.cpu
 
-        for _ in range(19912):
-            tia.tick_3()
+        tia.frame_ready = False
+        while not tia.frame_ready:
+            tia.tick(COLOR_CLOCK_RATIO)
             riot.tick()
+            # TIA itself, not the bus, is hardwired to pause the CPU by pulling its RDY pin low
             if not tia.wsync:
                 cpu.tick()
 
@@ -491,7 +507,7 @@ def main():
         if frame_counter_title >= FPS / 2:
             pygame.display.set_caption(f"{title} - {clock.get_fps():0.1f} FPS")
             frame_counter_title = 0
-        clock.tick(60)
+        clock.tick(FPS)
 
     pygame.quit()
 
