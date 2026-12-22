@@ -41,11 +41,33 @@ SAFE_AREA = (SCANLINE_TICKS - HORIZONTAL_BLANK, SAFE_SCANLINES)  # (160, 192)
 OVERSCAN = max(0, SCANLINES - VERTICAL_SYNC - VERTICAL_BLANK - SAFE_SCANLINES)  # 30 / 45
 MAX_SCANLINES = SCANLINES + 100  # 362. CRT forced VSYNC, arbitrary. 342 in Stella
 
+# General bitwise
+BYTE_BITS = 8
+BYTE_SIZE = 1 << BYTE_BITS  # 256 (0x100)
+BYTE_MASK = BYTE_SIZE - 1  # 0xFF (0b1111_1111, 255)
+SIGN_BIT  = 1 << (BYTE_BITS - 1)  # 0x80 (Bit 7: 0b1000_0000, 128)
+
 # 6507 CPU
-OPCODES_COUNT = 256
+OPCODES_COUNT = 256  # 151 official + 105 undocumented "illegal", some used in games
+ADDRESS_BITS = 16  # Both 6502 and 6507 have 16-bit addressing
+ADDRESS_PINS = 13  # 6507 has only 13 address bus pins (8K addresses), from 16 on 6502
+ADDRESS_MASK = (1 << ADDRESS_BITS) - 1  # 0xFFFF, 65K-1 for 16-bit PC and address bus on 6502
+PAGE_SIZE    = BYTE_SIZE  # 0x100, 256-byte pages: Zero Page, Stack, etc.
+PAGE_MASK    = ADDRESS_MASK ^ (PAGE_SIZE - 1)  # 0xFF00
+STACK_BASE   = PAGE_SIZE  # 0x0100, Stack is page 1: 0x0100-0x01FF, grows down from top 0x01FF
+# NMI_VECTOR = 0xFFFA  # Non-Maskable Interrupt, /NMI pin removed on 6507
+RESET_VECTOR = 0xFFFC  # Its value defines the PC on CPU boot/reset
+IRQ_VECTOR   = 0xFFFE  # No /IRQ pin on 6507, but accessible via BRK opcode
+INITIAL_SP   = -3 & BYTE_MASK  # 0xFD. Arbitrary initial garbage, mimics 3 pushes on real 6502
 
 # Atari 2600 / Bus
-COLOR_CLOCK_RATIO = 3  # Hardwired CPU clock divisor, 3.58 MHz master to TIA vs 1.19 MHz to 6507
+COLOR_CLOCK_RATIO = 3  # Hardwired CPU clock divisor, 3.58 MHz master to TIA, 1.19 MHz to CPU
+SYSTEM_SPACE = 0x1000  # First 4096-byte address space reserved for TIA/RIOT
+MAX_ROM_SIZE = (1 << ADDRESS_PINS) - SYSTEM_SPACE  # 4096, 8K total addressable - 4K reserved
+ROM_ORIGIN = SYSTEM_SPACE  # 0x1000. Atari bus maps ROM right after SYSTEM_SPACE
+ROM_MASK = MAX_ROM_SIZE - 1  # 0x0FFF, mirrors ROM every 4K blocks
+BUS_MASK = (1 << ADDRESS_PINS) - 1  # 0x1FFF
+RAM_SIZE = 128
 
 # Output / Pygame
 FPS = 60
@@ -56,8 +78,12 @@ SCREEN_SIZE = (HORIZONTAL_BLANK + SAFE_AREA[0], SCANLINES)
 
 # Stella's default NTSC palette (PaletteHandler::ourNTSCPalette)
 # https://github.com/stella-emu/stella/blob/master/src/common/PaletteHandler.cxx
+# (technically belongs to the TIA constants)
 NTSC_PALETTE: list[tuple[int, int, int]] = [
-    ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF) for c in (
+    (BYTE_MASK & (c >> BYTE_BITS * 2),
+     BYTE_MASK & (c >> BYTE_BITS),
+     BYTE_MASK & c)
+    for c in (
         0x000000, 0, 0x4a4a4a, 0, 0x6f6f6f, 0, 0x8e8e8e, 0,
         0xaaaaaa, 0, 0xc0c0c0, 0, 0xd6d6d6, 0, 0xececec, 0,
         0x484800, 0, 0x69690f, 0, 0x86861d, 0, 0xa2a22a, 0,
@@ -99,6 +125,7 @@ NTSC_PALETTE: list[tuple[int, int, int]] = [
 
 TEST_ROMS = {
     # Classic moving rainbow
+    # FIXME: at least 2 bugs: blank last scanline, rely on 0x0F00 entry point
     "hello_world":
         "78 D8 A2 FF 9A A9 00 95 00 CA D0 FB A9 00 85 80 "
         "A9 02 85 00 85 02 85 02 85 02 A9 00 85 00 A2 25 "
@@ -108,24 +135,36 @@ TEST_ROMS = {
 }
 
 
-def rom_from_hex(hexstring: str) -> bytearray:
-    rom = bytearray(4096)
-    program = bytes.fromhex(hexstring)
-    rom[:len(program)] = program
-    rom[0xFFC] = 0x00  # Reset vector low byte ($F000)
-    rom[0xFFD] = 0xF0  # Reset vector high byte
+def rom_from_hex(hexstring: str, entry_point: int = ROM_ORIGIN) -> bytearray:
+    """Simple single-bank 4K ROM builder from hex string"""
+    if (size := len((program := bytes.fromhex(hexstring)))) > MAX_ROM_SIZE:  # Walrus abuse :)
+        raise ValueError(f"ROM too large: expected at most {MAX_ROM_SIZE} bytes, got {size}")
+    rom = bytearray(program.ljust(MAX_ROM_SIZE, b"\0"))
+    # Set the 16-bit reset vector address to ROM start if the code didn't already
+    reset_offset = RESET_VECTOR & ROM_MASK  # 0xFFC
+    if size < reset_offset + 2:  # silently overwriting if incomplete (1 byte)
+        rom[reset_offset:reset_offset + 2] = entry_point.to_bytes(2, "little")
     return rom
 
 
 ##########################################################################################
-# Supporting classes
+# Supporting classes and helpers
 
 class SupportsBusReadWrite(Protocol):
     def read(self, addr: int, /) -> int: ...
     def write(self, addr: int, val: int, /) -> None: ...
 
 
+def make_word(lo: int, hi: int) -> int:
+    """Return a 16-bit word from 2 bytes"""
+    return ((hi & BYTE_MASK) << BYTE_BITS) | (lo & BYTE_MASK)
+
+
+##########################################################################################
+# Main emulation classes
+
 class Cpu6507:
+    """Simple 6507 CPU emulator, strives to be a fully functional 6502 too"""
     # Just to satisfy Pycharm:
     read: Callable[[int], int]
     write: Callable[[int, int], None]
@@ -134,19 +173,22 @@ class Cpu6507:
         self.read = bus.read
         self.write = bus.write
 
-        # Registers & Status Flags
-        self.pc = (self.read(0xFFFD) << 8) | self.read(0xFFFC)
-        self.a = 0
-        self.x = 0
-        self.y = 0
-        self.sp = 0xFD
-        self.flag_z = False
-        self.flag_n = False
-        self.flag_c = False
-        self.flag_v = False
-        self.flag_i = False
-        self.flag_d = False
-        self.cycles_left = 0
+        # Registers. PC is 16-bit, all others are 8-bit
+        self.pc = self.read_word(RESET_VECTOR)  # Program counter, next address to execute
+        self.sp = INITIAL_SP  # Stack pointer (S), offset from stack bottom
+        self.a = 0  # A register, accumulator (AC)
+        self.x = 0  # X register
+        self.y = 0  # Y register
+        # Status flags, collectively known as SR (Status Register) or simply P. NV-BDIZC
+        self.flag_z = False  # Zero, updated on A, X, Y writes and logical ALU operations
+        self.flag_n = False  # Negative, updated like Zero
+        self.flag_c = False  # Carry, updated on comparisons, shift and rotate arithmetic
+        self.flag_v = False  # Overflow, for signed arithmetics
+        self.flag_i = True   # Interrupt, blocks all (maskable) IRQs. On by default
+        self.flag_d = False  # Decimal, sets ALU to binary coded decimal (BCD) mode
+
+        # How many cycles for current operation to finish
+        self._cycles_left = 0
 
         # Opcode list: (op_fn, addr_fn, base_cycles, page_penalty)
         self.opcodes: list[
@@ -177,43 +219,53 @@ class Cpu6507:
             (self._op_unimplemented, self._am_imp, 2, False)
         ] * OPCODES_COUNT))
 
-    def fetch_byte(self) -> int:
+    # --- Convenience functions ---
+    def _fetch_byte(self) -> int:
+        """Read from the bus at the address in PC and increment PC"""
         val = self.read(self.pc)
-        self.pc = (self.pc + 1) & 0xFFFF
+        self.pc = (self.pc + 1) & ADDRESS_MASK
         return val
 
-    def update_zn(self, val: int):
-        val &= 0xFF
+    def _update_zn(self, val: int):
+        """Update Zero and Negative flags"""
+        val &= BYTE_MASK
         self.flag_z = val == 0
-        self.flag_n = bool(val & 0x80)
+        self.flag_n = bool(val & SIGN_BIT)
+
+    def read_word(self, addr: int) -> int:
+        """Return a 16-bit little-endian word from 2 consecutive bytes starting at addr"""
+        return make_word(self.read(addr), self.read(addr + 1))
 
     # --- Addressing Modes (Return: (effective_addr, page_crossed)) ---
     # noinspection PyMethodMayBeStatic
     def _am_imp(self) -> tuple[int, bool]:
-        """Implicit, no address needed: """
+        """Implicit address, no operand: CLC, NOP, INX, etc"""
         return 0, False
 
     def _am_imm(self) -> tuple[int, bool]:
+        """Immediate: operand is a constant, not an address. Return the address in PC"""
         addr = self.pc
-        self.pc = (self.pc + 1) & 0xFFFF
+        self.pc = (self.pc + 1) & ADDRESS_MASK
         return addr, False
 
     def _am_zp(self) -> tuple[int, bool]:
-        return self.fetch_byte(), False
+        """Zero-page: operand is the address in page 0 ($0000–$00FF)"""
+        return self._fetch_byte(), False
 
     def _am_zpx(self) -> tuple[int, bool]:
-        return (self.fetch_byte() + self.x) & 0xFF, False
+        """Zero-page,X: base address operand with an offset in X, wrapped in page 0"""
+        return (self._fetch_byte() + self.x) & BYTE_MASK, False
 
     def _am_abs(self) -> tuple[int, bool]:
-        lo = self.fetch_byte()
-        hi = self.fetch_byte()
-        return (hi << 8) | lo, False
+        """Absolute: operands in little-endian order form a full 16-bit address"""
+        return make_word(self._fetch_byte(), self._fetch_byte()), False
 
     def _am_rel(self) -> tuple[int, bool]:
-        offset = self.fetch_byte()
-        signed = offset - 256 if offset >= 128 else offset
-        addr = (self.pc + signed) & 0xFFFF
-        return addr, (self.pc & 0xFF00) != (addr & 0xFF00)
+        """Relative: operand is a signed offset for the address in the updated PC after fetch"""
+        offset = self._fetch_byte()
+        signed = offset - BYTE_SIZE if offset & SIGN_BIT else offset
+        addr = (self.pc + signed) & ADDRESS_MASK
+        return addr, (self.pc & PAGE_MASK) != (addr & PAGE_MASK)
 
     # --- Operation Handlers ---
     def _op_unimplemented(self, _addr: int):
@@ -234,11 +286,11 @@ class Cpu6507:
 
     def _op_lda(self, addr: int):
         self.a = self.read(addr)
-        self.update_zn(self.a)
+        self._update_zn(self.a)
 
     def _op_ldx(self, addr: int):
         self.x = self.read(addr)
-        self.update_zn(self.x)
+        self._update_zn(self.x)
 
     def _op_sta(self, addr: int):
         self.write(addr, self.a)
@@ -249,35 +301,35 @@ class Cpu6507:
         self.flag_v = bool(~(self.a ^ val) & (self.a ^ total) & 0x80)
         self.flag_c = total > 0xFF
         self.a = total & 0xFF
-        self.update_zn(self.a)
+        self._update_zn(self.a)
 
     def _op_inc(self, addr: int):
         """Increment value at addr by 1"""
         val = (self.read(addr) + 1) & 0xFF
         self.write(addr, val)
-        self.update_zn(val)
+        self._update_zn(val)
 
     def _op_dex(self, _addr: int):
         self.x = (self.x - 1) & 0xFF
-        self.update_zn(self.x)
+        self._update_zn(self.x)
 
     def _op_bne(self, addr: int):
         if not self.flag_z:
             page_crossed = (self.pc & 0xFF00) != (addr & 0xFF00)
-            self.cycles_left += 2 if page_crossed else 1
+            self._cycles_left += 2 if page_crossed else 1
             self.pc = addr
 
     def _op_jmp(self, addr: int):
         self.pc = addr
 
     def tick(self):
-        if self.cycles_left > 1:
-            self.cycles_left -= 1
+        if self._cycles_left > 1:
+            self._cycles_left -= 1
             return
 
-        op_fn, addr_fn, base_cycles, page_penalty = self.opcodes[self.fetch_byte()]
+        op_fn, addr_fn, base_cycles, page_penalty = self.opcodes[self._fetch_byte()]
         addr, page_crossed = addr_fn()
-        self.cycles_left = base_cycles + (1 if (page_penalty and page_crossed) else 0)
+        self._cycles_left = base_cycles + (1 if (page_penalty and page_crossed) else 0)
         op_fn(addr)
 
 
@@ -473,7 +525,7 @@ class Atari2600:
         while not tia.frame_ready:
             tia.tick(COLOR_CLOCK_RATIO)
             riot.tick()
-            # TIA itself, not the bus, is hardwired to pause the CPU by pulling its RDY pin low
+            # TIA itself, not the bus, hardwired to pause the CPU by pulling its /RDY pin low
             if not tia.wsync:
                 cpu.tick()
 
