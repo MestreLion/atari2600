@@ -49,16 +49,17 @@ SIGN_BIT  = 1 << (BYTE_BITS - 1)  # 0x80 (Bit 7: 0b1000_0000, 128)
 
 # 6507 CPU
 OPCODES_COUNT = 256  # 151 official + 105 undocumented "illegal", some used in games
-ADDRESS_BITS = 16  # Both 6502 and 6507 have 16-bit addressing
-ADDRESS_PINS = 13  # 6507 has only 13 address bus pins (8K addresses), from 16 on 6502
-ADDRESS_MASK = (1 << ADDRESS_BITS) - 1  # 0xFFFF, 64K-1 for 16-bit PC and address bus on 6502
-PAGE_SIZE    = BYTE_SIZE  # 0x100, 256-byte pages: Zero Page, Stack, etc.
-PAGE_MASK    = ADDRESS_MASK ^ (PAGE_SIZE - 1)  # 0xFF00
-STACK_BASE   = PAGE_SIZE  # 0x0100, Stack is page 1: 0x0100-0x01FF, grows down from top 0x01FF
-# NMI_VECTOR = 0xFFFA  # Non-Maskable Interrupt, /NMI pin removed on 6507
-RESET_VECTOR = 0xFFFC  # Its value defines the PC on CPU boot/reset
-IRQ_VECTOR   = 0xFFFE  # No /IRQ pin on 6507, but accessible via BRK opcode
-INITIAL_SP   = -3 & BYTE_MASK  # 0xFD. Arbitrary state on reset, mimics 3 pushes on real 6502
+ADDRESS_BITS  = 16  # Both 6502 and 6507 have 16-bit addressing
+ADDRESS_PINS  = 13  # 6507 has only 13 address bus pins (8K addresses), from 16 on 6502
+ADDRESS_MASK  = (1 << ADDRESS_BITS) - 1  # 0xFFFF, 64K-1 for 16-bit PC and address bus on 6502
+PAGE_SIZE     = BYTE_SIZE  # 0x100, 256-byte pages: Zero Page, Stack, etc.
+ZEROPAGE_MASK = PAGE_SIZE - 1  # 0xFF, wraps addresses within page 0, $0000-$00FF.
+PAGE_MASK     = ADDRESS_MASK ^ (PAGE_SIZE - 1)  # 0xFF00
+STACK_BASE    = PAGE_SIZE  # 0x0100, Stack is page 1: $0100-$01FF, grows down from top $01FF
+# NMI_VECTOR  = 0xFFFA  # Non-Maskable Interrupt, /NMI pin removed on 6507
+RESET_VECTOR  = 0xFFFC  # Its value defines the PC on CPU boot/reset
+IRQ_VECTOR    = 0xFFFE  # No /IRQ pin on 6507, but accessible via BRK opcode
+INITIAL_SP    = -3 & BYTE_MASK  # 0xFD. Arbitrary state on reset, mimics 3 pushes on real 6502
 
 # Atari 2600 / Bus
 COLOR_CLOCK_RATIO = 3  # Hardwired CPU clock divisor, 3.58 MHz master to TIA, 1.19 MHz to CPU
@@ -171,6 +172,12 @@ def page_crossed(addr1: Addr, addr2: Addr) -> bool:
     return bool((addr1 ^ addr2) & PAGE_MASK)  # or (addr1 & PAGE_MASK) != (addr2 & PAGE_MASK)
 
 
+def indexed_addr(addr: Addr, offset: int) -> AddrResult:
+    """Return base addr with offset applied, reporting page crossing"""
+    effective = (addr + offset) & ADDRESS_MASK
+    return effective, page_crossed(addr, effective)
+
+
 ##########################################################################################
 # Main emulation classes
 
@@ -266,7 +273,14 @@ class Cpu6507:
 
     def _read_word(self, addr: Addr) -> Addr:
         """Return a 16-bit little-endian word from 2 consecutive bytes starting at addr"""
-        return make_word(self.read(addr), self.read((addr + 1) & BYTE_MASK))
+        return make_word(self.read(addr), self.read((addr + 1) & ADDRESS_MASK))
+
+    def _read_word_in_page(self, addr: Addr) -> Addr:
+        """read_word() variant emulating page-wrap bug in 6502, for am_izx/am_izy/am_ind
+        Read both bytes from the same page, so instead of $03FF/$0400 it uses $03FF/$0300
+        """
+        hi_addr = (addr & PAGE_MASK) | ((addr + 1) & ZEROPAGE_MASK)
+        return make_word(self.read(addr), self.read(hi_addr))
 
     def _read_update_zn(self, addr: Addr, delta: int = 0) -> Byte:
         """LDx/INC/DEC helper: Read addr, apply delta, update ZN and return it"""
@@ -294,21 +308,14 @@ class Cpu6507:
         self.flag_z = bool(val & (1 << 1))
         self.flag_c = bool(val & (1 << 0))
 
-    def _push_addr(self, addr: Addr):
-        """Push an address to the stack, high byte first"""
+    def _push_pc(self, offset: int):
+        """Push PC to the stack, high byte first"""
+        addr = (self.pc + offset) & ADDRESS_MASK
         self._push(addr >> BYTE_BITS)
         self._push(addr & BYTE_MASK)
 
-    def _push_pc(self, offset: int):
-        """Push PC to the stack, high byte first"""
-        self._push_addr((self.pc + offset) & ADDRESS_MASK)
-
-    def _pull_addr(self) -> Addr:
-        """Pull an address from the stack"""
-        return make_word(lo=self._pull(), hi=self._pull())
-
     def _pull_pc(self, offset: int = 0):
-        self.pc = (self._pull_addr() + offset) & ADDRESS_MASK
+        self.pc = (make_word(lo=self._pull(), hi=self._pull()) + offset) & ADDRESS_MASK
 
     # --- Addressing Modes (Return: (effective_addr, page_crossed)) ---------------------
     # noinspection PyMethodMayBeStatic
@@ -326,13 +333,25 @@ class Cpu6507:
         """Zero-page: operand is the address in page 0 ($0000–$00FF)"""
         return self._fetch_byte(), False
 
+    def _fetch_zp(self, offset: int) -> Addr:
+        """Fetch byte, offset it and return as address wrapped in page 0"""
+        return (self._fetch_byte() + offset) & ZEROPAGE_MASK
+
     def _am_zpx(self) -> AddrResult:
         """Zero-page,X: base address operand with an offset in X, wrapped in page 0"""
-        return (self._fetch_byte() + self.x) & BYTE_MASK, False
+        return self._fetch_zp(self.x), False
 
-    def _am_abs(self) -> AddrResult:
-        """Absolute: operands in little-endian order form a full 16-bit address"""
-        return make_word(self._fetch_byte(), self._fetch_byte()), False
+    def _am_zpy(self) -> AddrResult:
+        """Zero-page,Y: base address operand with an offset in Y, wrapped in page 0"""
+        return self._fetch_zp(self.y), False
+
+    def _am_izx(self) -> AddrResult:
+        """Pre-Indexed Indirect (Zero-Page,X): use zpx as pointer to the (also zp) address"""
+        return self._read_word_in_page(self._fetch_zp(self.x)), False
+
+    def _am_izy(self) -> AddrResult:
+        """Post-Indexed Indirect (Zero-Page),Y: use operand as a zp pointer, then offset y"""
+        return indexed_addr(self._read_word_in_page(self._fetch_byte()), self.y)
 
     def _am_rel(self) -> AddrResult:
         """Relative: operand is a signed offset for the address in the updated PC after fetch
@@ -342,6 +361,16 @@ class Cpu6507:
         signed = offset - BYTE_SIZE if offset & SIGN_BIT else offset
         addr = (self.pc + signed) & ADDRESS_MASK
         return addr, False
+
+    def _fetch_word(self) -> Addr:
+        """Fetch 2 successive bytes from PC to form a full 16-bit address"""
+        return make_word(self._fetch_byte(), self._fetch_byte())
+
+    # Absolute and Indirect 2-operand modes
+    def _am_abs(self) -> AddrResult: return self._fetch_word(), False
+    def _am_abx(self) -> AddrResult: return indexed_addr(self._fetch_word(), self.x)
+    def _am_aby(self) -> AddrResult: return indexed_addr(self._fetch_word(), self.y)
+    def _am_ind(self) -> AddrResult: return self._read_word_in_page(self._fetch_word()), False
 
     # --- Operation Handlers ------------------------------------------------------------
     def _op_unimplemented(self, _: Addr):
