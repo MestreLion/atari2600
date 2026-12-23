@@ -210,28 +210,158 @@ class Cpu6507:
 
         # Opcode table: (op_fn, addr_fn, base_cycles, page_penalty)
         self.opcodes: tuple[OpcodeEntry, ...] = tuple(map({
-            # Loads & Stores: LDA, LDX, LDY, STA, STX, STY
-            0xA9: (self._op_lda, self._am_imm, 2, False),
-            0xA5: (self._op_lda, self._am_zp,  3, False),
-            0xA2: (self._op_ldx, self._am_imm, 2, False),
+            # Loads & Stores: STA, STY, STX, LDY, LDA, LDX
+            0x81: (self._op_sta, self._am_izx, 6, False),
+            0x84: (self._op_sty, self._am_zp,  3, False),
             0x85: (self._op_sta, self._am_zp,  3, False),
+            0x86: (self._op_stx, self._am_zp,  3, False),
+            0x8C: (self._op_sty, self._am_abs, 4, False),
+            0x8D: (self._op_sta, self._am_abs, 4, False),
+            0x8E: (self._op_stx, self._am_abs, 4, False),
+            0x91: (self._op_sta, self._am_izy, 6, False),
+            0x94: (self._op_sty, self._am_zpx, 4, False),
             0x95: (self._op_sta, self._am_zpx, 4, False),
-            # Register Transfers: TAX, TAY, TXA, TYA, TSX, TXS
+            0x96: (self._op_stx, self._am_zpy, 4, False),
+            0x99: (self._op_sta, self._am_aby, 5, False),
+            0x9D: (self._op_sta, self._am_abx, 5, False),
+            0xA0: (self._op_ldy, self._am_imm, 2, False),
+            0xA1: (self._op_lda, self._am_izx, 6, False),
+            0xA2: (self._op_ldx, self._am_imm, 2, False),
+            0xA4: (self._op_ldy, self._am_zp,  3, False),
+            0xA5: (self._op_lda, self._am_zp,  3, False),
+            0xA6: (self._op_ldx, self._am_zp,  3, False),
+            0xA9: (self._op_lda, self._am_imm, 2, False),
+            0xAC: (self._op_ldy, self._am_abs, 4, False),
+            0xAD: (self._op_lda, self._am_abs, 4, False),
+            0xAE: (self._op_ldx, self._am_abs, 4, False),
+            0xB1: (self._op_lda, self._am_izy, 5, True),
+            0xB4: (self._op_ldy, self._am_zpx, 4, False),
+            0xB5: (self._op_lda, self._am_zpx, 4, False),
+            0xB6: (self._op_ldx, self._am_zpy, 4, False),
+            0xB9: (self._op_lda, self._am_aby, 4, True),
+            0xBC: (self._op_ldy, self._am_abx, 4, True),
+            0xBD: (self._op_lda, self._am_abx, 4, True),
+            0xBE: (self._op_ldx, self._am_aby, 4, True),
+
+            # Register Transfers: TXA, TYA, TXS, TAY, TAX, TSX
+            0x8A: (self._op_txa, self._am_imp, 2, False),
+            0x98: (self._op_tya, self._am_imp, 2, False),
             0x9A: (self._op_txs, self._am_imp, 2, False),
-            # Stack: PHA, PHP, PLA, PLP
+            0xA8: (self._op_tay, self._am_imp, 2, False),
+            0xAA: (self._op_tax, self._am_imp, 2, False),
+            0xBA: (self._op_tsx, self._am_imp, 2, False),
 
-            # Logical: AND, EOR, ORA, BIT
-            # Arithmetic: ADC, SBC, CMP, CPX, CPY
+            # Stack: PHP, PLP, PHA, PLA
+            0x08: (self._op_php, self._am_imp, 3, False),
+            0x28: (self._op_plp, self._am_imp, 4, False),
+            0x48: (self._op_pha, self._am_imp, 3, False),
+            0x68: (self._op_pla, self._am_imp, 4, False),
+
+            # Logical: ORA, AND, BIT, EOR
+            0x01: (self._op_ora, self._am_izx, 6, False),
+            0x05: (self._op_ora, self._am_zp,  3, False),
+            0x09: (self._op_ora, self._am_imm, 2, False),
+            0x0D: (self._op_ora, self._am_abs, 4, False),
+            0x11: (self._op_ora, self._am_izy, 5, True),
+            0x15: (self._op_ora, self._am_zpx, 4, False),
+            0x19: (self._op_ora, self._am_aby, 4, True),
+            0x1D: (self._op_ora, self._am_abx, 4, True),
+            0x21: (self._op_and, self._am_izx, 6, False),
+            0x24: (self._op_bit, self._am_zp,  3, False),
+            0x25: (self._op_and, self._am_zp,  3, False),
+            0x29: (self._op_and, self._am_imm, 2, False),
+            0x2C: (self._op_bit, self._am_abs, 4, False),
+            0x2D: (self._op_and, self._am_abs, 4, False),
+            0x31: (self._op_and, self._am_izy, 5, True),
+            0x35: (self._op_and, self._am_zpx, 4, False),
+            0x39: (self._op_and, self._am_aby, 4, True),
+            0x3D: (self._op_and, self._am_abx, 4, True),
+            0x41: (self._op_eor, self._am_izx, 6, False),
+            0x45: (self._op_eor, self._am_zp,  3, False),
+            0x49: (self._op_eor, self._am_imm, 2, False),
+            0x4D: (self._op_eor, self._am_abs, 4, False),
+            0x51: (self._op_eor, self._am_izy, 5, True),
+            0x55: (self._op_eor, self._am_zpx, 4, False),
+            0x59: (self._op_eor, self._am_aby, 4, True),
+            0x5D: (self._op_eor, self._am_abx, 4, True),
+
+            # Arithmetic: ADC, SBC
+            0x61: (self._op_adc, self._am_izx, 6, False),
+            0x65: (self._op_adc, self._am_zp,  3, False),
             0x69: (self._op_adc, self._am_imm, 2, False),
-            # Decrements & Increments: INC, INX, INY, DEC, DEX, DEY
-            0xE6: (self._op_inc, self._am_zp,  5, False),
+            0x6D: (self._op_adc, self._am_abs, 4, False),
+            0x71: (self._op_adc, self._am_izy, 5, True),
+            0x75: (self._op_adc, self._am_zpx, 4, False),
+            0x79: (self._op_adc, self._am_aby, 4, True),
+            0x7D: (self._op_adc, self._am_abx, 4, True),
+            0xE1: (self._op_sbc, self._am_izx, 6, False),
+            0xE5: (self._op_sbc, self._am_zp,  3, False),
+            0xE9: (self._op_sbc, self._am_imm, 2, False),
+            0xED: (self._op_sbc, self._am_abs, 4, False),
+            0xF1: (self._op_sbc, self._am_izy, 5, True),
+            0xF5: (self._op_sbc, self._am_zpx, 4, False),
+            0xF9: (self._op_sbc, self._am_aby, 4, True),
+            0xFD: (self._op_sbc, self._am_abx, 4, True),
+
+            # Comparisons: CPY, CMP, CPX
+            0xC0: (self._op_cpy, self._am_imm, 2, False),
+            0xC1: (self._op_cmp, self._am_izx, 6, False),
+            0xC4: (self._op_cpy, self._am_zp,  3, False),
+            0xC5: (self._op_cmp, self._am_zp,  3, False),
+            0xC9: (self._op_cmp, self._am_imm, 2, False),
+            0xCC: (self._op_cpy, self._am_abs, 4, False),
+            0xCD: (self._op_cmp, self._am_abs, 4, False),
+            0xD1: (self._op_cmp, self._am_izy, 5, True),
+            0xD5: (self._op_cmp, self._am_zpx, 4, False),
+            0xD9: (self._op_cmp, self._am_aby, 4, True),
+            0xDD: (self._op_cmp, self._am_abx, 4, True),
+            0xE0: (self._op_cpx, self._am_imm, 2, False),
+            0xE4: (self._op_cpx, self._am_zp,  3, False),
+            0xEC: (self._op_cpx, self._am_abs, 4, False),
+
+            # Decrements & Increments: DEY, DEC, INY, DEX, INC, INX
+            0x88: (self._op_dey, self._am_imp, 2, False),
+            0xC6: (self._op_dec, self._am_zp,  5, False),
+            0xC8: (self._op_iny, self._am_imp, 2, False),
             0xCA: (self._op_dex, self._am_imp, 2, False),
-            # Shifts & Rotation: ASL, LSR, ROL, ROR
+            0xCE: (self._op_dec, self._am_abs, 6, False),
+            0xD6: (self._op_dec, self._am_zpx, 6, False),
+            0xDE: (self._op_dec, self._am_abx, 7, False),
+            0xE6: (self._op_inc, self._am_zp,  5, False),
+            0xE8: (self._op_inx, self._am_imp, 2, False),
+            0xEE: (self._op_inc, self._am_abs, 6, False),
+            0xF6: (self._op_inc, self._am_zpx, 6, False),
+            0xFE: (self._op_inc, self._am_abx, 7, False),
 
-            # Jumps: JMP, JSR, RTS
+            # Shifts & Rotation: ASL, ROL, LSR, ROR
+            0x06: (self._op_asl,   self._am_zp,  5, False),
+            0x0A: (self._op_asl_a, self._am_imp, 2, False),
+            0x0E: (self._op_asl,   self._am_abs, 6, False),
+            0x16: (self._op_asl,   self._am_zpx, 6, False),
+            0x1E: (self._op_asl,   self._am_abx, 7, False),
+            0x26: (self._op_rol,   self._am_zp,  5, False),
+            0x2A: (self._op_rol_a, self._am_imp, 2, False),
+            0x2E: (self._op_rol,   self._am_abs, 6, False),
+            0x36: (self._op_rol,   self._am_zpx, 6, False),
+            0x3E: (self._op_rol,   self._am_abx, 7, False),
+            0x46: (self._op_lsr,   self._am_zp,  5, False),
+            0x4A: (self._op_lsr_a, self._am_imp, 2, False),
+            0x4E: (self._op_lsr,   self._am_abs, 6, False),
+            0x56: (self._op_lsr,   self._am_zpx, 6, False),
+            0x5E: (self._op_lsr,   self._am_abx, 7, False),
+            0x66: (self._op_ror,   self._am_zp,  5, False),
+            0x6A: (self._op_ror_a, self._am_imp, 2, False),
+            0x6E: (self._op_ror,   self._am_abs, 6, False),
+            0x76: (self._op_ror,   self._am_zpx, 6, False),
+            0x7E: (self._op_ror,   self._am_abx, 7, False),
+
+            # Jumps: JSR, JMP, RTS
+            0x20: (self._op_jsr, self._am_abs, 6, False),
             0x4C: (self._op_jmp, self._am_abs, 3, False),
+            0x60: (self._op_rts, self._am_imp, 6, False),
+            0x6C: (self._op_jmp, self._am_ind, 5, False),
 
-            # Branches: BCC, BCS, BEQ, BMI, BNE, BPL, BVC, BVS
+            # Branches: BPL, BMI, BVC, BVS, BCC, BCS, BNE, BEQ
             # page_penalty False, handled by _branch() as it only incurs if branch taken
             0x10: (self._op_bpl, self._am_rel, 2, False),  # Branch on N == 0 Plus
             0x30: (self._op_bmi, self._am_rel, 2, False),  # Branch on N == 1 Minus
@@ -242,7 +372,7 @@ class Cpu6507:
             0xD0: (self._op_bne, self._am_rel, 2, False),  # Branch on Z == 0 Not Equal
             0xF0: (self._op_beq, self._am_rel, 2, False),  # Branch on Z == 1 Equal
 
-            # Flags: CLC, CLD, CLI, CLV, SEC, SED, SEI
+            # Flags: CLC, SEC, CLI, SEI, CLV, CLD, SED
             # Status Register (P) bit order: NV-BDIZC
             0x18: (self._op_clc, self._am_imp, 2, False),  # P0 clear Carry
             0x38: (self._op_sec, self._am_imp, 2, False),  # P0 set Carry
@@ -252,7 +382,10 @@ class Cpu6507:
             0xD8: (self._op_cld, self._am_imp, 2, False),  # P3 clear Decimal Mode
             0xF8: (self._op_sed, self._am_imp, 2, False),  # P3 set Decimal Mode
 
-            # System: NOP, BRK, RTI
+            # System: BRK, RTI, NOP
+            0x00: (self._op_brk, self._am_imp, 7, False),
+            0x40: (self._op_rti, self._am_imp, 6, False),
+            0xEA: (self._op_nop, self._am_imp, 2, False),
         }.get, range(OPCODES_COUNT), [
             (self._op_unimplemented, self._am_imp, 2, False)
         ] * OPCODES_COUNT))
