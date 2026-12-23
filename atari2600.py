@@ -51,14 +51,14 @@ SIGN_BIT  = 1 << (BYTE_BITS - 1)  # 0x80 (Bit 7: 0b1000_0000, 128)
 OPCODES_COUNT = 256  # 151 official + 105 undocumented "illegal", some used in games
 ADDRESS_BITS = 16  # Both 6502 and 6507 have 16-bit addressing
 ADDRESS_PINS = 13  # 6507 has only 13 address bus pins (8K addresses), from 16 on 6502
-ADDRESS_MASK = (1 << ADDRESS_BITS) - 1  # 0xFFFF, 65K-1 for 16-bit PC and address bus on 6502
+ADDRESS_MASK = (1 << ADDRESS_BITS) - 1  # 0xFFFF, 64K-1 for 16-bit PC and address bus on 6502
 PAGE_SIZE    = BYTE_SIZE  # 0x100, 256-byte pages: Zero Page, Stack, etc.
 PAGE_MASK    = ADDRESS_MASK ^ (PAGE_SIZE - 1)  # 0xFF00
 STACK_BASE   = PAGE_SIZE  # 0x0100, Stack is page 1: 0x0100-0x01FF, grows down from top 0x01FF
 # NMI_VECTOR = 0xFFFA  # Non-Maskable Interrupt, /NMI pin removed on 6507
 RESET_VECTOR = 0xFFFC  # Its value defines the PC on CPU boot/reset
 IRQ_VECTOR   = 0xFFFE  # No /IRQ pin on 6507, but accessible via BRK opcode
-INITIAL_SP   = -3 & BYTE_MASK  # 0xFD. Arbitrary initial garbage, mimics 3 pushes on real 6502
+INITIAL_SP   = -3 & BYTE_MASK  # 0xFD. Arbitrary state on reset, mimics 3 pushes on real 6502
 
 # Atari 2600 / Bus
 COLOR_CLOCK_RATIO = 3  # Hardwired CPU clock divisor, 3.58 MHz master to TIA, 1.19 MHz to CPU
@@ -125,7 +125,7 @@ NTSC_PALETTE: list[tuple[int, int, int]] = [
 
 TEST_ROMS = {
     # Classic moving rainbow
-    # FIXME: at least 2 bugs: blank last scanline, rely on 0x0F00 entry point
+    # FIXME: at least 2 bugs: blank last scanline, rely on 0xF000 entry point
     "hello_world":
         "78 D8 A2 FF 9A A9 00 95 00 CA D0 FB A9 00 85 80 "
         "A9 02 85 00 85 02 85 02 85 02 A9 00 85 00 A2 25 "
@@ -150,14 +150,24 @@ def rom_from_hex(hexstring: str, entry_point: int = ROM_ORIGIN) -> bytearray:
 ##########################################################################################
 # Supporting classes and helpers
 
+type Byte = int
+type Addr = int
+type OpcodeEntry = tuple[Callable[[Addr], None], Callable[[], tuple[Addr, bool]], int, bool]
+
+
 class SupportsBusReadWrite(Protocol):
     def read(self, addr: int, /) -> int: ...
     def write(self, addr: int, val: int, /) -> None: ...
 
 
 def make_word(lo: int, hi: int) -> int:
-    """Return a 16-bit word from 2 bytes"""
+    """Return a 16-bit word from 2 bytes, to build an address from 2 bytes"""
     return ((hi & BYTE_MASK) << BYTE_BITS) | (lo & BYTE_MASK)
+
+
+def page_crossed(addr1: Addr, addr2: Addr) -> bool:
+    """Return True if addr1 and addr2 are on different 256-byte pages."""
+    return bool((addr1 ^ addr2) & PAGE_MASK)  # or (addr1 & PAGE_MASK) != (addr2 & PAGE_MASK)
 
 
 ##########################################################################################
@@ -174,7 +184,7 @@ class Cpu6507:
         self.write = bus.write
 
         # Registers. PC is 16-bit, all others are 8-bit
-        self.pc = self.read_word(RESET_VECTOR)  # Program counter, next address to execute
+        self.pc: Addr = self._read_word(RESET_VECTOR)  # Program counter, next address to execute
         self.sp = INITIAL_SP  # Stack pointer (S), offset from stack bottom
         self.a = 0  # A register, accumulator (AC)
         self.x = 0  # X register
@@ -190,31 +200,51 @@ class Cpu6507:
         # How many cycles for current operation to finish
         self._cycles_left = 0
 
-        # Opcode list: (op_fn, addr_fn, base_cycles, page_penalty)
-        self.opcodes: list[
-            tuple[Callable[[int], None], Callable[[], tuple[int, bool]], int, bool]
-        ] = list(map({
-            # Flags & Stack
-            0x78: (self._op_sei, self._am_imp, 2, False),
-            0xD8: (self._op_cld, self._am_imp, 2, False),
-            0x18: (self._op_clc, self._am_imp, 2, False),
-            0x9A: (self._op_txs, self._am_imp, 2, False),
-
-            # Loads & Stores
+        # Opcode table: (op_fn, addr_fn, base_cycles, page_penalty)
+        self.opcodes: tuple[OpcodeEntry, ...] = tuple(map({
+            # Loads & Stores: LDA, LDX, LDY, STA, STX, STY
             0xA9: (self._op_lda, self._am_imm, 2, False),
             0xA5: (self._op_lda, self._am_zp,  3, False),
             0xA2: (self._op_ldx, self._am_imm, 2, False),
             0x85: (self._op_sta, self._am_zp,  3, False),
             0x95: (self._op_sta, self._am_zpx, 4, False),
+            # Register Transfers: TAX, TAY, TXA, TYA, TSX, TXS
+            0x9A: (self._op_txs, self._am_imp, 2, False),
+            # Stack: PHA, PHP, PLA, PLP
 
-            # Math & Counters
+            # Logical: AND, EOR, ORA, BIT
+            # Arithmetic: ADC, SBC, CMP, CPX, CPY
             0x69: (self._op_adc, self._am_imm, 2, False),
+            # Decrements & Increments: INC, INX, INY, DEC, DEX, DEY
             0xE6: (self._op_inc, self._am_zp,  5, False),
             0xCA: (self._op_dex, self._am_imp, 2, False),
+            # Shifts & Rotation: ASL, LSR, ROL, ROR
 
-            # Branches & Jumps
-            0xD0: (self._op_bne, self._am_rel, 2, False),
+            # Jumps: JMP, JSR, RTS
             0x4C: (self._op_jmp, self._am_abs, 3, False),
+
+            # Branches: BCC, BCS, BEQ, BMI, BNE, BPL, BVC, BVS
+            # page_penalty False, handled by _branch() as it only incurs if branch taken
+            0x10: (self._op_bpl, self._am_rel, 2, False),  # Branch on N == 0 Plus
+            0x30: (self._op_bmi, self._am_rel, 2, False),  # Branch on N == 1 Minus
+            0x50: (self._op_bvc, self._am_rel, 2, False),  # Branch on V == 0 Overflow Clear
+            0x70: (self._op_bvs, self._am_rel, 2, False),  # Branch on V == 1 Overflow Set
+            0x90: (self._op_bcc, self._am_rel, 2, False),  # Branch on C == 0 Carry Clear
+            0xB0: (self._op_bcs, self._am_rel, 2, False),  # Branch on C == 1 Carry Set
+            0xD0: (self._op_bne, self._am_rel, 2, False),  # Branch on Z == 0 Not Equal
+            0xF0: (self._op_beq, self._am_rel, 2, False),  # Branch on Z == 1 Equal
+
+            # Flags: CLC, CLD, CLI, CLV, SEC, SED, SEI
+            # Status Register (P) bit order: NV-BDIZC
+            0x18: (self._op_clc, self._am_imp, 2, False),  # P0 clear Carry
+            0x38: (self._op_sec, self._am_imp, 2, False),  # P0 set Carry
+            0x58: (self._op_cli, self._am_imp, 2, False),  # P2 clear Interrupt Disable
+            0x78: (self._op_sei, self._am_imp, 2, False),  # P2 set Interrupt Disable
+            0xB8: (self._op_clv, self._am_imp, 2, False),  # P6 clear Overflow (no SEV!)
+            0xD8: (self._op_cld, self._am_imp, 2, False),  # P3 clear Decimal Mode
+            0xF8: (self._op_sed, self._am_imp, 2, False),  # P3 set Decimal Mode
+
+            # System: NOP, BRK, RTI
         }.get, range(OPCODES_COUNT), [
             (self._op_unimplemented, self._am_imp, 2, False)
         ] * OPCODES_COUNT))
@@ -226,15 +256,58 @@ class Cpu6507:
         self.pc = (self.pc + 1) & ADDRESS_MASK
         return val
 
-    def _update_zn(self, val: int):
-        """Update Zero and Negative flags"""
-        val &= BYTE_MASK
+    def _update_zn(self, val: Byte) -> Byte:
+        """Update Zero and Negative flags and return the input truncated to a byte"""
+        val &= BYTE_MASK  # Many operations rely on this!
         self.flag_z = val == 0
         self.flag_n = bool(val & SIGN_BIT)
+        return val
 
-    def read_word(self, addr: int) -> int:
+    def _read_word(self, addr: Addr) -> Addr:
         """Return a 16-bit little-endian word from 2 consecutive bytes starting at addr"""
         return make_word(self.read(addr), self.read(addr + 1))
+
+    def _read_update_zn(self, addr: Addr, delta: int = 0) -> Byte:
+        """LDx/INC/DEC helper: Read addr, apply delta, update ZN and return it"""
+        return self._update_zn(self.read(addr) + delta)
+
+    def _pack_flags(self, break_flag: bool = True) -> Byte:
+        """Pack status flags as a virtual 8-bit Status Register (P): NV-BDIZC"""
+        return (
+            self.flag_n << 7 |
+            self.flag_v << 6 |
+            1           << 5 |  # Bit 5 (unused) is always 1 when pushed
+            break_flag  << 4 |  # Bit 4 (Break): 1 for PHP/BRK, 0 for hardware IRQ/NMI
+            self.flag_d << 3 |
+            self.flag_i << 2 |
+            self.flag_z << 1 |
+            self.flag_c << 0
+        )
+
+    def _unpack_flags(self, val: Byte):
+        """Unpack 8-bit byte from stack into status flags (ignores bits 5 and 4)"""
+        self.flag_n = bool(val & (1 << 7))
+        self.flag_v = bool(val & (1 << 6))
+        self.flag_d = bool(val & (1 << 3))
+        self.flag_i = bool(val & (1 << 2))
+        self.flag_z = bool(val & (1 << 1))
+        self.flag_c = bool(val & (1 << 0))
+
+    def _push_addr(self, addr: Addr):
+        """Push an address to the stack, high byte first"""
+        self._push(addr >> BYTE_BITS)
+        self._push(addr & BYTE_MASK)
+
+    def _push_pc(self, offset: int):
+        """Push PC to the stack, high byte first"""
+        self._push_addr((self.pc + offset) & ADDRESS_MASK)
+
+    def _pull_addr(self) -> Addr:
+        """Pull an address from the stack"""
+        return make_word(lo=self._pull(), hi=self._pull())
+
+    def _pull_pc(self, offset: int = 0):
+        self.pc = (self._pull_addr() + offset) & ADDRESS_MASK
 
     # --- Addressing Modes (Return: (effective_addr, page_crossed)) ---
     # noinspection PyMethodMayBeStatic
@@ -261,75 +334,185 @@ class Cpu6507:
         return make_word(self._fetch_byte(), self._fetch_byte()), False
 
     def _am_rel(self) -> tuple[int, bool]:
-        """Relative: operand is a signed offset for the address in the updated PC after fetch"""
+        """Relative: operand is a signed offset for the address in the updated PC after fetch
+        Only used by the branching instructions, which handles page-crossing penalty themselves
+        """
         offset = self._fetch_byte()
         signed = offset - BYTE_SIZE if offset & SIGN_BIT else offset
         addr = (self.pc + signed) & ADDRESS_MASK
-        return addr, (self.pc & PAGE_MASK) != (addr & PAGE_MASK)
+        return addr, False
 
     # --- Operation Handlers ---
     def _op_unimplemented(self, _addr: int):
-        bad_op = self.read((self.pc - 1) & 0xFFFF)
+        """Unimplemented operation, raise NotImplementedError"""
+        bad_op = self.read((self.pc - 1) & ADDRESS_MASK)
         raise NotImplementedError(f"Opcode ${bad_op:02X} at PC=${self.pc - 1:04X}")
 
-    def _op_sei(self, _addr: int):
-        self.flag_i = True
+    # Loads & Stores: LDA, LDX, LDY, STA, STX, STY
+    # Update Z/N flags when loading to A/X/Y registers
+    def _op_lda(self, addr: Addr): self.a = self._read_update_zn(addr)
+    def _op_ldx(self, addr: Addr): self.x = self._read_update_zn(addr)
+    def _op_ldy(self, addr: Addr): self.y = self._read_update_zn(addr)
+    def _op_sta(self, addr: Addr): self.write(addr, self.a)
+    def _op_stx(self, addr: Addr): self.write(addr, self.x)
+    def _op_sty(self, addr: Addr): self.write(addr, self.y)
 
-    def _op_cld(self, _addr: int):
-        self.flag_d = False
+    # Register Transfers: TAX, TAY, TXA, TYA, TSX, TXS
+    # Update Z/N flags when transferring to A/X/Y registers, so TXS to Stack doesn't
+    def _op_tax(self, _: Addr): self.x = self._update_zn(self.a)
+    def _op_tay(self, _: Addr): self.y = self._update_zn(self.a)
+    def _op_txa(self, _: Addr): self.a = self._update_zn(self.x)
+    def _op_tya(self, _: Addr): self.a = self._update_zn(self.y)
+    def _op_tsx(self, _: Addr): self.x = self._update_zn(self.sp)
+    def _op_txs(self, _: Addr): self.sp = self.x  # Does NOT update ZN
 
-    def _op_clc(self, _addr: int):
-        self.flag_c = False
+    # Stack: PHA, PHP, PLA, PLP
+    def _push(self, val: Byte):
+        """Push operand to Stack, post-decrementing its SP counter"""
+        self.write(STACK_BASE | self.sp, val & BYTE_MASK)
+        self.sp = (self.sp - 1) & BYTE_MASK  # the root of all Stack Overflows!
 
-    def _op_txs(self, _addr: int):
-        self.sp = self.x
+    def _pull(self) -> Byte:
+        """Pull value from Stack, pre-incrementing its SP counter"""
+        self.sp = (self.sp + 1) & BYTE_MASK
+        return self.read(STACK_BASE | self.sp)
 
-    def _op_lda(self, addr: int):
-        self.a = self.read(addr)
-        self._update_zn(self.a)
+    def _op_pha(self, _: Addr): self._push(self.a)
+    def _op_php(self, _: Addr): self._push(self._pack_flags())
+    def _op_pla(self, _: Addr): self.a = self._update_zn(self._pull())
+    def _op_plp(self, _: Addr): self._unpack_flags(self._pull())
 
-    def _op_ldx(self, addr: int):
-        self.x = self.read(addr)
-        self._update_zn(self.x)
+    # Logical: AND, EOR, ORA, BIT
+    # All update Z/N flags, but BIT does so in its own special way
+    def _op_and(self, addr: Addr): self.a = self._update_zn(self.a & self.read(addr))
+    def _op_ora(self, addr: Addr): self.a = self._update_zn(self.a | self.read(addr))
+    def _op_eor(self, addr: Addr): self.a = self._update_zn(self.a ^ self.read(addr))
 
-    def _op_sta(self, addr: int):
-        self.write(addr, self.a)
-
-    def _op_adc(self, addr: int):
+    def _op_bit(self, addr: Addr):
+        """BIT: Read value, copy bits 7, 6 to N, V and set Z based on value & accumulator"""
         val = self.read(addr)
-        total = self.a + val + (1 if self.flag_c else 0)
-        self.flag_v = bool(~(self.a ^ val) & (self.a ^ total) & 0x80)
-        self.flag_c = total > 0xFF
-        self.a = total & 0xFF
-        self._update_zn(self.a)
+        self.flag_n = bool(val & SIGN_BIT)
+        self.flag_v = bool(val & (SIGN_BIT >> 1))
+        self.flag_z = (val & self.a) == 0
 
-    def _op_inc(self, addr: int):
-        """Increment value at addr by 1"""
-        val = (self.read(addr) + 1) & 0xFF
-        self.write(addr, val)
-        self._update_zn(val)
+    # Arithmetic: ADC, SBC
+    def _addition(self, val: Byte):
+        """Arithmetic AC = AC + VAL, updating Z/N/V/C.
+        Carry set if result wouldn't fit a byte.
+        Overflow set if same-sign operands produces a different sign result (P+P=N, N+N=P)
+        Note: as A - B = A + (-B), subtraction can use addition with subtrahend's 1-complement,
+         as the carry bit will make it a 2-complement, as done by real 6502
+        """
+        # FIXME: BCD mode not implemented!
+        total = self.a + val + self.flag_c
+        self.flag_v = bool(~(self.a ^ val) & (self.a ^ total) & SIGN_BIT)
+        self.flag_c = total > BYTE_MASK
+        self.a = self._update_zn(total)
 
-    def _op_dex(self, _addr: int):
-        self.x = (self.x - 1) & 0xFF
-        self._update_zn(self.x)
+    def _op_adc(self, addr: Addr): self._addition(self.read(addr))
+    def _op_sbc(self, addr: Addr): self._addition(self.read(addr) ^ BYTE_MASK)
 
-    def _op_bne(self, addr: int):
-        if not self.flag_z:
-            page_crossed = (self.pc & 0xFF00) != (addr & 0xFF00)
-            self._cycles_left += 2 if page_crossed else 1
-            self.pc = addr
+    # Comparisons: CMP, CPX, CPY
+    def _compare(self, addr: Addr, ref: Byte):
+        val = self.read(addr)
+        self.flag_c = ref >= val
+        self._update_zn(ref - val)
 
-    def _op_jmp(self, addr: int):
+    def _op_cmp(self, addr: Addr): self._compare(addr, self.a)
+    def _op_cpx(self, addr: Addr): self._compare(addr, self.x)
+    def _op_cpy(self, addr: Addr): self._compare(addr, self.y)
+
+    # Decrements & Increments: INC, INX, INY, DEC, DEX, DEY
+    def _op_inc(self, addr: Addr): self.write(addr, self._read_update_zn(addr, +1))
+    def _op_dec(self, addr: Addr): self.write(addr, self._read_update_zn(addr, -1))
+    def _op_inx(self, _: Addr): self.x = self._update_zn(self.x + 1)
+    def _op_iny(self, _: Addr): self.y = self._update_zn(self.y + 1)
+    def _op_dex(self, _: Addr): self.x = self._update_zn(self.x - 1)
+    def _op_dey(self, _: Addr): self.y = self._update_zn(self.y - 1)
+
+    # Shifts & Rotation: ASL, LSR, ROL, ROR (and their variants on the Accumulator)
+    def _shift_l(self, val: Byte) -> Byte:
+        self.flag_c = bool(val & SIGN_BIT)
+        return self._update_zn(val << 1)
+
+    def _shift_r(self, val: Byte) -> Byte:
+        self.flag_c = bool(val & 1)
+        return self._update_zn((val & BYTE_MASK) >> 1)
+
+    def _rotate_l(self, val: Byte) -> Byte:
+        flag_c = self.flag_c
+        self.flag_c = bool(val & SIGN_BIT)
+        return self._update_zn(val << 1 | flag_c)
+
+    def _rotate_r(self, val: Byte) -> Byte:
+        """Move bits right, set bit 7 to carry and carry to original bit 0"""
+        flag_c = self.flag_c
+        self.flag_c = bool(val & 1)
+        return self._update_zn((val & BYTE_MASK) >> 1 | flag_c << (BYTE_BITS - 1))
+
+    def _op_asl_a(self, _: Addr): self.a = self._shift_l(self.a)
+    def _op_lsr_a(self, _: Addr): self.a = self._shift_r(self.a)
+    def _op_rol_a(self, _: Addr): self.a = self._rotate_l(self.a)
+    def _op_ror_a(self, _: Addr): self.a = self._rotate_r(self.a)
+    def _op_asl(self, addr: Addr): self.write(addr, self._shift_l(self.read(addr)))
+    def _op_lsr(self, addr: Addr): self.write(addr, self._shift_r(self.read(addr)))
+    def _op_rol(self, addr: Addr): self.write(addr, self._rotate_l(self.read(addr)))
+    def _op_ror(self, addr: Addr): self.write(addr, self._rotate_r(self.read(addr)))
+
+    # Jump: JMP, JSR, RTS
+    def _op_jmp(self, addr: Addr): self.pc = addr
+    def _op_rts(self, _: Addr): self._pull_pc(+1)
+
+    def _op_jsr(self, addr: Addr):
+        self._push_pc(-1)  # - 1 for... 6502 reasons
         self.pc = addr
 
+    # Branches: BCC, BCS, BEQ, BMI, BNE, BPL, BVC, BVS
+    def _branch(self, addr: Addr, condition: bool):
+        """On condition success set PC and adjust cycles left, handling page-crossing"""
+        if condition:
+            self._cycles_left += 1 + page_crossed(self.pc, addr)
+            self.pc = addr
+
+    def _op_bcs(self, addr: Addr): self._branch(addr, self.flag_c)
+    def _op_bmi(self, addr: Addr): self._branch(addr, self.flag_n)
+    def _op_bvs(self, addr: Addr): self._branch(addr, self.flag_v)
+    def _op_beq(self, addr: Addr): self._branch(addr, self.flag_z)
+    def _op_bcc(self, addr: Addr): self._branch(addr, not self.flag_c)
+    def _op_bpl(self, addr: Addr): self._branch(addr, not self.flag_n)
+    def _op_bvc(self, addr: Addr): self._branch(addr, not self.flag_v)
+    def _op_bne(self, addr: Addr): self._branch(addr, not self.flag_z)
+
+    # Flags: CLC, CLD, CLI, CLV, SEC, SED, SEI
+    def _op_clc(self, _: Addr): self.flag_c = False
+    def _op_cld(self, _: Addr): self.flag_d = False
+    def _op_cli(self, _: Addr): self.flag_i = False
+    def _op_clv(self, _: Addr): self.flag_v = False
+    def _op_sec(self, _: Addr): self.flag_c = True
+    def _op_sed(self, _: Addr): self.flag_d = True
+    def _op_sei(self, _: Addr): self.flag_i = True
+
+    # System: NOP, BRK, RTI
+    def _op_nop(self, _: Addr): pass
+
+    def _op_brk(self, _: Addr):
+        self._push_pc(+1)  # + 1 to skip a "signature / error code" byte
+        self._push(self._pack_flags(break_flag=True))
+        self.flag_i = True
+        self.pc = self._read_word(IRQ_VECTOR)
+
+    def _op_rti(self, _: Addr):
+        self._unpack_flags(self._pull())
+        self._pull_pc()
+
     def tick(self):
+        """Tick the clock and let the magic happen!"""
         if self._cycles_left > 1:
             self._cycles_left -= 1
             return
-
-        op_fn, addr_fn, base_cycles, page_penalty = self.opcodes[self._fetch_byte()]
-        addr, page_crossed = addr_fn()
-        self._cycles_left = base_cycles + (1 if (page_penalty and page_crossed) else 0)
+        op_fn, addr_fn, base_cycles, has_page_penalty = self.opcodes[self._fetch_byte()]
+        addr, page_was_crossed = addr_fn()
+        self._cycles_left = base_cycles + (has_page_penalty and page_was_crossed)
         op_fn(addr)
 
 
