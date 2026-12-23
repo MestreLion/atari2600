@@ -152,15 +152,16 @@ def rom_from_hex(hexstring: str, entry_point: int = ROM_ORIGIN) -> bytearray:
 
 type Byte = int
 type Addr = int
-type OpcodeEntry = tuple[Callable[[Addr], None], Callable[[], tuple[Addr, bool]], int, bool]
+type AddrResult = tuple[Addr, bool]
+type OpcodeEntry = tuple[Callable[[Addr], None], Callable[[], AddrResult], int, bool]
 
 
 class SupportsBusReadWrite(Protocol):
-    def read(self, addr: int, /) -> int: ...
-    def write(self, addr: int, val: int, /) -> None: ...
+    def read(self, addr: Addr, /) -> Byte: ...
+    def write(self, addr: Addr, val: Byte, /) -> None: ...
 
 
-def make_word(lo: int, hi: int) -> int:
+def make_word(lo: Byte, hi: Byte) -> Addr:
     """Return a 16-bit word from 2 bytes, to build an address from 2 bytes"""
     return ((hi & BYTE_MASK) << BYTE_BITS) | (lo & BYTE_MASK)
 
@@ -176,19 +177,19 @@ def page_crossed(addr1: Addr, addr2: Addr) -> bool:
 class Cpu6507:
     """Simple 6507 CPU emulator, strives to be a fully functional 6502 too"""
     # Just to satisfy Pycharm:
-    read: Callable[[int], int]
-    write: Callable[[int, int], None]
+    read: Callable[[Addr], Byte]
+    write: Callable[[Addr, Byte], None]
 
     def __init__(self, bus: SupportsBusReadWrite):
         self.read = bus.read
         self.write = bus.write
 
         # Registers. PC is 16-bit, all others are 8-bit
-        self.pc: Addr = self._read_word(RESET_VECTOR)  # Program counter, next address to execute
-        self.sp = INITIAL_SP  # Stack pointer (S), offset from stack bottom
-        self.a = 0  # A register, accumulator (AC)
-        self.x = 0  # X register
-        self.y = 0  # Y register
+        self.pc: Addr = self._read_word(RESET_VECTOR)  # Program counter, next address to fetch
+        self.sp: Byte = INITIAL_SP  # Stack pointer (S), offset from stack bottom
+        self.a: Byte = 0  # A register, accumulator (AC)
+        self.x: Byte = 0  # X register
+        self.y: Byte = 0  # Y register
         # Status flags, collectively known as SR (Status Register) or simply P. NV-BDIZC
         self.flag_z = False  # Zero, updated on A, X, Y writes and logical ALU operations
         self.flag_n = False  # Negative, updated like Zero
@@ -249,8 +250,8 @@ class Cpu6507:
             (self._op_unimplemented, self._am_imp, 2, False)
         ] * OPCODES_COUNT))
 
-    # --- Convenience functions ---
-    def _fetch_byte(self) -> int:
+    # --- Convenience functions ---------------------------------------------------------
+    def _fetch_byte(self) -> Byte:
         """Read from the bus at the address in PC and increment PC"""
         val = self.read(self.pc)
         self.pc = (self.pc + 1) & ADDRESS_MASK
@@ -265,7 +266,7 @@ class Cpu6507:
 
     def _read_word(self, addr: Addr) -> Addr:
         """Return a 16-bit little-endian word from 2 consecutive bytes starting at addr"""
-        return make_word(self.read(addr), self.read(addr + 1))
+        return make_word(self.read(addr), self.read((addr + 1) & BYTE_MASK))
 
     def _read_update_zn(self, addr: Addr, delta: int = 0) -> Byte:
         """LDx/INC/DEC helper: Read addr, apply delta, update ZN and return it"""
@@ -309,31 +310,31 @@ class Cpu6507:
     def _pull_pc(self, offset: int = 0):
         self.pc = (self._pull_addr() + offset) & ADDRESS_MASK
 
-    # --- Addressing Modes (Return: (effective_addr, page_crossed)) ---
+    # --- Addressing Modes (Return: (effective_addr, page_crossed)) ---------------------
     # noinspection PyMethodMayBeStatic
-    def _am_imp(self) -> tuple[int, bool]:
+    def _am_imp(self) -> AddrResult:
         """Implicit address, no operand: CLC, NOP, INX, etc"""
         return 0, False
 
-    def _am_imm(self) -> tuple[int, bool]:
+    def _am_imm(self) -> AddrResult:
         """Immediate: operand is a constant, not an address. Return the address in PC"""
         addr = self.pc
         self.pc = (self.pc + 1) & ADDRESS_MASK
         return addr, False
 
-    def _am_zp(self) -> tuple[int, bool]:
+    def _am_zp(self) -> AddrResult:
         """Zero-page: operand is the address in page 0 ($0000–$00FF)"""
         return self._fetch_byte(), False
 
-    def _am_zpx(self) -> tuple[int, bool]:
+    def _am_zpx(self) -> AddrResult:
         """Zero-page,X: base address operand with an offset in X, wrapped in page 0"""
         return (self._fetch_byte() + self.x) & BYTE_MASK, False
 
-    def _am_abs(self) -> tuple[int, bool]:
+    def _am_abs(self) -> AddrResult:
         """Absolute: operands in little-endian order form a full 16-bit address"""
         return make_word(self._fetch_byte(), self._fetch_byte()), False
 
-    def _am_rel(self) -> tuple[int, bool]:
+    def _am_rel(self) -> AddrResult:
         """Relative: operand is a signed offset for the address in the updated PC after fetch
         Only used by the branching instructions, which handles page-crossing penalty themselves
         """
@@ -342,8 +343,8 @@ class Cpu6507:
         addr = (self.pc + signed) & ADDRESS_MASK
         return addr, False
 
-    # --- Operation Handlers ---
-    def _op_unimplemented(self, _addr: int):
+    # --- Operation Handlers ------------------------------------------------------------
+    def _op_unimplemented(self, _: Addr):
         """Unimplemented operation, raise NotImplementedError"""
         bad_op = self.read((self.pc - 1) & ADDRESS_MASK)
         raise NotImplementedError(f"Opcode ${bad_op:02X} at PC=${self.pc - 1:04X}")
@@ -505,6 +506,7 @@ class Cpu6507:
         self._unpack_flags(self._pull())
         self._pull_pc()
 
+    # --- Public API ---------------------------------------------------------------------
     def tick(self):
         """Tick the clock and let the magic happen!"""
         if self._cycles_left > 1:
@@ -513,7 +515,7 @@ class Cpu6507:
         op_fn, addr_fn, base_cycles, has_page_penalty = self.opcodes[self._fetch_byte()]
         addr, page_was_crossed = addr_fn()
         self._cycles_left = base_cycles + (has_page_penalty and page_was_crossed)
-        op_fn(addr)
+        op_fn(addr)  # TODO: defer actual execution to last cycle
 
 
 class Tia:
