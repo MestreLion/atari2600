@@ -13,6 +13,7 @@
 Simple Atari 2600 emulator
 """
 import argparse
+import sys
 from typing import Callable, Protocol
 
 import pygame
@@ -937,4 +938,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+        sys.exit()
+    except (OSError, NotImplementedError) as e:
+        print(e, file=sys.stderr)
+    except KeyboardInterrupt:
+        pass
+    sys.exit(1)
