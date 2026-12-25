@@ -12,6 +12,7 @@
 """
 Simple Atari 2600 emulator
 """
+import argparse
 from typing import Callable, Protocol
 
 import pygame
@@ -127,7 +128,7 @@ TEST_ROMS = {
 }
 
 
-def rom_from_hex(hexstring: str, entry_point: int = ROM_ORIGIN) -> bytearray:
+def rom_from_hex(hexstring: str, entry_point: int = ROM_ORIGIN) -> bytes:
     """Simple single-bank 4K ROM builder from hex string"""
     if (size := len((program := bytes.fromhex(hexstring)))) > MAX_ROM_SIZE:  # Walrus abuse :)
         raise ValueError(f"ROM too large: expected at most {MAX_ROM_SIZE} bytes, got {size}")
@@ -136,7 +137,7 @@ def rom_from_hex(hexstring: str, entry_point: int = ROM_ORIGIN) -> bytearray:
     reset_offset = RESET_VECTOR & ROM_MASK  # 0xFFC
     if size < reset_offset + 2:  # silently overwriting if incomplete (1 byte)
         rom[reset_offset:reset_offset + 2] = entry_point.to_bytes(2, "little")
-    return rom
+    return bytes(rom)  # make it immutable
 
 
 ##########################################################################################
@@ -828,7 +829,7 @@ class Riot6532:
 
 class Atari2600:
     """Main emulator class, acting as the bus for all components"""
-    def __init__(self, rom: bytearray):
+    def __init__(self, rom: bytes):
         self.rom = rom
         self.tia = Tia(NTSC_PALETTE)
         self.riot = Riot6532()
@@ -869,6 +870,18 @@ class Atari2600:
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rom", nargs="?", help="ROM file")
+    args = parser.parse_args()
+    rom: bytes
+    if args.rom:
+        with open(args.rom, "rb") as f:
+            rom = f.read()
+    else:
+        rom = rom_from_hex(TEST_ROMS["scrolling_rainbow"])
+    print(f"ROM loaded: {len(rom)} bytes")
+    emu = Atari2600(rom)
+
     pygame.init()
     window_size = int(SAFE_AREA[0] * PIXEL_ASPECT_RATIO * SCALE), int(SAFE_AREA[1] * SCALE)
     print(f"Window size: {window_size}, native {SAFE_AREA}, {PIXEL_ASPECT_RATIO} PAR, {SCALE}x scale")
@@ -876,8 +889,6 @@ def main():
     title = "Atari 2600 Emulator"
     pygame.display.set_caption(title)
     clock = pygame.time.Clock()
-
-    emu = Atari2600(rom_from_hex(TEST_ROMS["scrolling_rainbow"]))
 
     frame_counter_title = 0
     running = True
