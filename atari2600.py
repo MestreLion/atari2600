@@ -125,14 +125,9 @@ NTSC_PALETTE: list[tuple[int, int, int]] = [
 # Test ROMs
 
 TEST_ROMS = {
-    # Classic moving rainbow
-    # FIXME: at least 2 bugs: blank last scanline, rely on 0xF000 entry point
-    "hello_world":
-        "78 D8 A2 FF 9A A9 00 95 00 CA D0 FB A9 00 85 80 "
-        "A9 02 85 00 85 02 85 02 85 02 A9 00 85 00 A2 25 "
-        "85 02 CA D0 FB E6 80 A9 00 85 01 A2 C0 A5 80 85 "
-        "02 85 09 18 69 02 CA D0 F6 A9 02 85 01 A2 1E 85 "
-        "02 CA D0 FB 4C 10 F0",
+    "scrolling_rainbow":
+        "A9 02 85 02 85 00 85 02 85 02 85 02 A9 00 85 00 "
+        "E6 80 A4 80 A2 E5 84 09 85 02 C8 CA D0 F8 4C 00 10",
 }
 
 
@@ -886,7 +881,7 @@ def main():
     pygame.display.set_caption(title)
     clock = pygame.time.Clock()
 
-    emu = Atari2600(rom_from_hex(TEST_ROMS["hello_world"]))
+    emu = Atari2600(rom_from_hex(TEST_ROMS["scrolling_rainbow"]))
 
     frame_counter_title = 0
     running = True
