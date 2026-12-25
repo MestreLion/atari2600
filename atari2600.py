@@ -879,7 +879,9 @@ class Atari2600:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("rom", nargs="?", help="ROM file")
+    parser.add_argument("--fps", default=FPS, type=int,
+                        help="Target FPS, 0 for unrestricted [Default: %(default)s]")
+    parser.add_argument("rom", nargs="?", help="ROM file, otherwise runs a built-in demo")
     args = parser.parse_args()
     rom: bytes
     if args.rom:
@@ -912,11 +914,12 @@ def main():
         screen.blit(scaled_surface, (0, 0))
         pygame.display.flip()
 
+        # Update window title FPS twice a second, or every 60 frames if unbounded
         frame_counter_title += 1
-        if frame_counter_title >= FPS / 2:
+        if frame_counter_title >= (args.fps // 2 or FPS):
             pygame.display.set_caption(f"{title} - {clock.get_fps():0.1f} FPS")
             frame_counter_title = 0
-        clock.tick(FPS)
+        clock.tick(args.fps)
 
     pygame.quit()
 
