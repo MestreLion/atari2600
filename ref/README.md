@@ -34,15 +34,19 @@ Mandatory full read:
       also referenced in AtariAge's [2600 101](https://atariage.com/2600/programming/2600_101/)
       by **Kirk Israel**, an amazing tutorial on its own.
 
-Below are some official, hardware-oriented manuals. Not particularly useful for this project
-(yet?), but saved as a reference:
+Below are some official, hardware-oriented manuals. Sometimes needed for some obscure behavior:
 
 - [Atari 2600 TIA Technical Manual](Atari_2600_TIA_Technical_Manual.pdf):
     Internal architecture of the TIA chip, polynomial counters, audio LFSRs, color-delay logic.
     - Found on [Internet Archive](https://archive.org/details/Atari_2600_TIA_Technical_Manual)
       ([direct](https://archive.org/download/Atari_2600_TIA_Technical_Manual/Atari_2600_TIA_Technical_Manual.pdf))
 
-- [Atari 2600 VCS Field Service Manual](vcs_domestic_field_service_manual.pdf)
+- [Atari 2600 VCS Field Service Manual](vcs_domestic_field_service_manual.pdf):
     Full console schematics and pinouts, including cartridge slot and controller ports
     - From [AtariMania 2600 Technical Documents](https://www.atarimania.com/machines/atari-2600/docs/3)
       ([direct](https://www.atarimania.com/2600/files/vcs_domestic_field_service_manual.pdf))
+
+- [NMOS 6532 Datasheet](mos_6532_riot.pdf):
+    RIOT datasheet, has very useful examples about exact timer behavior
+    - From [6502.org MOS Technology Datasheets](https://6502.org/documents/datasheets/mos/)
+      ([direct](https://6502.org/documents/datasheets/mos/mos_6532_riot.pdf))

@@ -792,8 +792,8 @@ class Riot6532:
         self.swcha = 0xFF  # Joysticks (all bits 1 = centered/unpressed)
         self.swchb = 0x0B  # Console switches (Color TV, Difficulty B)
         self.intim = 0
-        self.prescaler = 1024
-        self.sub_cycles = 0
+        self.interval = 1024
+        self.ticks = 0
 
     def read(self, reg: int) -> int:
         reg &= 0x1F
@@ -808,25 +808,26 @@ class Riot6532:
     def write(self, reg: int, val: int):
         reg &= 0x1F
         # First intim decrement happens immediately on the next cycle
-        # Could not find a single reference of this apart from 2 forum there in AtariAge:
+        # Setting ticks=interval-1 to prime tick() is more accurate than intim=val-1 here
+        # Can be deduced from Riot 6532 datasheet, but easier to understand in AtariAge:
         # https://forums.atariage.com/topic/215787-understanding-tim64t/#comment-2814973
         # https://forums.atariage.com/topic/316035-what-a-riot-timer-weirdness/
         if reg == 0x14:    # TIM1T
-            self.intim, self.prescaler, self.sub_cycles = val, 1, 0
+            self.intim, self.interval, self.ticks = val, 1, 0
         elif reg == 0x15:  # TIM8T
-            self.intim, self.prescaler, self.sub_cycles = val, 8, 7
+            self.intim, self.interval, self.ticks = val, 8, 7
         elif reg == 0x16:  # TIM64T
-            self.intim, self.prescaler, self.sub_cycles = val, 64, 63
+            self.intim, self.interval, self.ticks = val, 64, 63
         elif reg == 0x17:  # T1024T
-            self.intim, self.prescaler, self.sub_cycles = val, 1024, 1023
+            self.intim, self.interval, self.ticks = val, 1024, 1023
 
     def tick(self):
-        self.sub_cycles += 1
-        if self.sub_cycles >= self.prescaler:
-            self.sub_cycles = 0
+        self.ticks += 1
+        if self.ticks >= self.interval:
+            self.ticks = 0
             if self.intim == 0:
                 self.intim = 0xFF
-                self.prescaler = 1  # Underflow switches prescaler to 1 cycle/tick
+                self.interval = 1  # Underflow switches interval to 1 cycle/tick
             else:
                 self.intim -= 1
 
