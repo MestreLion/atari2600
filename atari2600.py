@@ -830,6 +830,14 @@ class Riot6532:
 class Atari2600:
     """Main emulator class, acting as the bus for all components"""
     def __init__(self, rom: bytes):
+        # TODO: create a dedicated Cartridge class when adding bank-switching
+        # 2K cartridges lack A11 address line, so it automatically mirrors data to 4K
+        # For simplicity, duplicate its data here instead of masking A11 on read()
+        if (size := len(rom)) == MAX_ROM_SIZE // 2:
+            rom *= 2
+        elif not size == MAX_ROM_SIZE:
+            raise NotImplementedError(f"Unsupported ROM size: expected {MAX_ROM_SIZE} or"
+                                      f" {MAX_ROM_SIZE // 2}, got {size} bytes")
         self.rom = rom
         self.tia = Tia(NTSC_PALETTE)
         self.riot = Riot6532()
