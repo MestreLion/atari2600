@@ -12,13 +12,9 @@
 """
 Simple Atari 2600 emulator
 """
-import os
 from typing import Callable, Protocol
 
-# Disable Pygame advertisement. Must be done before importing pygame
-# https://github.com/pygame/pygame/commit/18a31449de93866b369893057f1e60330b53da95
-os.environ["PYGAME_HIDE_SUPPORT_PROMPT"] = ""  # the key just need to exist
-import pygame  # noqa
+import pygame
 
 ##########################################################################################
 # Constants
@@ -178,7 +174,7 @@ def indexed_addr(addr: Addr, offset: int) -> AddrResult:
 
 class Cpu6507:
     """Simple 6507 CPU emulator, strives to be a fully functional 6502 too"""
-    # Just to satisfy Pycharm:
+    # Just to satisfy PyCharm:
     read: Callable[[Addr], Byte]
     write: Callable[[Addr, Byte], None]
 
