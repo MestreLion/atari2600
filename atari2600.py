@@ -807,14 +807,18 @@ class Riot6532:
 
     def write(self, reg: int, val: int):
         reg &= 0x1F
+        # First intim decrement happens immediately on the next cycle
+        # Could not find a single reference of this apart from 2 forum there in AtariAge:
+        # https://forums.atariage.com/topic/215787-understanding-tim64t/#comment-2814973
+        # https://forums.atariage.com/topic/316035-what-a-riot-timer-weirdness/
         if reg == 0x14:    # TIM1T
             self.intim, self.prescaler, self.sub_cycles = val, 1, 0
         elif reg == 0x15:  # TIM8T
-            self.intim, self.prescaler, self.sub_cycles = val, 8, 0
+            self.intim, self.prescaler, self.sub_cycles = val, 8, 7
         elif reg == 0x16:  # TIM64T
-            self.intim, self.prescaler, self.sub_cycles = val, 64, 0
+            self.intim, self.prescaler, self.sub_cycles = val, 64, 63
         elif reg == 0x17:  # T1024T
-            self.intim, self.prescaler, self.sub_cycles = val, 1024, 0
+            self.intim, self.prescaler, self.sub_cycles = val, 1024, 1023
 
     def tick(self):
         self.sub_cycles += 1
