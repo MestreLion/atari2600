@@ -12,7 +12,7 @@ Who needs Stella for Adventure?
 
 ### Goals:
 - Vast majority of commercially-released game library playable. 80% minimum, preferably 95%+.
-- Pure Python, standard-library only with Pygame as backend for display, sound and input.
+- Pure Python, standard-library only with Pygame as frontend for display, sound and input.
 - 60 FPS fullscreen in a nicely-scaled lare enough window (~5x, for 1280x960)
 - Be easy to read and understand, making liberal use of constants and comments
 - Use standard, conventional names and API for constants, methods, etc. 
@@ -45,7 +45,7 @@ Who needs Stella for Adventure?
       or incomplete TIA / RIOT implementation?_ 
 
     Forbidden prompts:
-    - _I'm tired of fiddling bits and masks, please do BCD mode for me. 
+    - _I'm tired of fiddling bits and masks, please do BCD mode for me._
     - _This essential but poorly scanned PDF manual is too long, boring and technical.
        Summarize it please_
     - _Frogger's screen is shaking, why? How to fix it?_ 
@@ -63,9 +63,8 @@ Who needs Stella for Adventure?
 - Have a ton of features like save states, rewind, palette and display options and GUI. You name
     a ROM file in the CLI arguments, it opens a window, you play.
 
-### To-do:
+### To-do, in no particular order:
 - `Decimal Binary Mode` in 6507
-- Argparse
 - More dispatchers, more constants!
 - TIA / RIOT full implementation
 - Improve TIA scanline / vsync handling (more flexible overscan)
@@ -74,4 +73,10 @@ Who needs Stella for Adventure?
 - TIA's hottest loop optimization: `(r, g, b)` ⇒ `0x00bbggrr`
 - Pygame inputs control: ESC, SPACE, ENTER, full-screen
 - Tests and instrumentation
-- Headless and Demo mode to ease profiling
+- Headless (no pygame) and Dummy (no emu) mode to ease profiling
+- Bank-switching to support 8K+ ROMs
+- Randomize RIOT on boot: RAM, INTIM
+- Support compressed ROMs
+- Logging for all messages
+- Convert to multi-module package once ~1000 threshold met
+- Sounds! Music! Joy!
