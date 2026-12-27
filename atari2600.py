@@ -933,6 +933,7 @@ def main():
     screen = pygame.display.set_mode(CRT_SIZE, pygame.SCALED | pygame.RESIZABLE)
     print(f"{SAFE_AREA} native pixels, {CRT_SIZE} logical {':'.join(map(str, CRT_ASPECT))}"
           f" CRT with {PIXEL_ASPECT_RATIO}:1 PAR, {pygame.display.get_window_size()} window")
+    frame_surface = pygame.image.frombuffer(emu.tia.framebuffer, SAFE_AREA, "RGB")
     clock = pygame.time.Clock()
 
     running = True
@@ -950,7 +951,6 @@ def main():
 
         emu.run_frame()
 
-        frame_surface = pygame.image.frombuffer(emu.tia.framebuffer, SAFE_AREA, "RGB")
         scaled_surface = pygame.transform.scale(frame_surface, CRT_SIZE)
         screen.blit(scaled_surface, (0, 0))
         pygame.display.flip()
