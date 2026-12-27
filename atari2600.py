@@ -951,8 +951,7 @@ def main():
 
         emu.run_frame()
 
-        scaled_surface = pygame.transform.scale(frame_surface, CRT_SIZE)
-        screen.blit(scaled_surface, (0, 0))
+        pygame.transform.scale(frame_surface.convert(), CRT_SIZE, screen)
         pygame.display.flip()
 
         total_frames += 1
