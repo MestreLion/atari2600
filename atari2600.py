@@ -74,6 +74,8 @@ SCALE = 5
 CRT_ASPECT = (4, 3)  # 4:3 DAR, Display Aspect Ratio. Actually imposed by NTSC / PAL
 PIXEL_ASPECT_RATIO = CRT_ASPECT[0] * SAFE_AREA[1] / (CRT_ASPECT[1] * SAFE_AREA[0])  # 1.6
 SCREEN_SIZE = (HORIZONTAL_BLANK + SAFE_AREA[0], SCANLINES)
+BENCHMARK_SECS = 30
+BENCHMARK_FRAMES = BENCHMARK_SECS * FPS
 
 # Stella's default NTSC palette (PaletteHandler::ourNTSCPalette)
 # https://github.com/stella-emu/stella/blob/master/src/common/PaletteHandler.cxx
@@ -888,6 +890,9 @@ def main():
     parser.add_argument("--fps", default=FPS, type=int,
                         help="Target FPS, 0 for unrestricted [Default: %(default)s]")
     parser.add_argument("rom", nargs="?", help="ROM file, otherwise runs a built-in demo")
+    parser.add_argument("--benchmark", nargs="?", type=int,
+                        const=BENCHMARK_FRAMES, metavar="FRAMES",
+                        help="Run for %(metavar)s frames and quit [Default if set: %(const)s]")
     args = parser.parse_args()
     rom: bytes
     if args.rom:
@@ -906,7 +911,7 @@ def main():
     pygame.display.set_caption(title)
     clock = pygame.time.Clock()
 
-    frame_counter_title = 0
+    total_frames = 0
     running = True
     while running:
         for event in pygame.event.get():
@@ -927,11 +932,12 @@ def main():
         screen.blit(scaled_surface, (0, 0))
         pygame.display.flip()
 
+        total_frames += 1
+        if args.benchmark and total_frames >= args.benchmark:
+            running = False
         # Update window title FPS twice a second, or every 60 frames if unbounded
-        frame_counter_title += 1
-        if frame_counter_title >= (args.fps // 2 or FPS):
+        if total_frames % (args.fps // 2 or FPS) == 0:
             pygame.display.set_caption(f"{title} - {clock.get_fps():0.1f} FPS")
-            frame_counter_title = 0
         clock.tick(args.fps)
 
     pygame.quit()
