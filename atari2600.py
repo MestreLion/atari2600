@@ -14,9 +14,8 @@ Simple Atari 2600 emulator
 """
 import argparse
 import sys
+import time
 from typing import Callable, Protocol
-
-import pygame
 
 ##########################################################################################
 # Constants
@@ -74,7 +73,7 @@ SCALE = 5
 CRT_ASPECT = (4, 3)  # 4:3 DAR, Display Aspect Ratio. Actually imposed by NTSC / PAL
 PIXEL_ASPECT_RATIO = CRT_ASPECT[0] * SAFE_AREA[1] / (CRT_ASPECT[1] * SAFE_AREA[0])  # 1.6
 SCREEN_SIZE = (HORIZONTAL_BLANK + SAFE_AREA[0], SCANLINES)
-BENCHMARK_SECS = 30
+BENCHMARK_SECS = 60
 BENCHMARK_FRAMES = BENCHMARK_SECS * FPS
 
 # Stella's default NTSC palette (PaletteHandler::ourNTSCPalette)
@@ -898,6 +897,8 @@ def main():
     parser.add_argument("--benchmark", nargs="?", type=int,
                         const=BENCHMARK_FRAMES, metavar="FRAMES",
                         help="Run for %(metavar)s frames and quit [Default if set: %(const)s]")
+    parser.add_argument("--headless", action="store_true",
+                        help="Headless mode, no inputs or display. Implies --fps 0")
     args = parser.parse_args()
     rom: bytes
     if args.rom:
@@ -908,15 +909,27 @@ def main():
     print(f"ROM loaded: {len(rom)} bytes")
     emu = Atari2600(rom)
 
-    pygame.init()
+    start_time = time.perf_counter()
+    total_frames = 0
+    if args.headless:
+        try:
+            while not (args.benchmark and total_frames >= args.benchmark):
+                emu.run_frame()
+                total_frames += 1
+        finally:
+            elapsed = time.perf_counter() - start_time
+            print(f"Exited after {total_frames} frames in {elapsed:.2f}s"
+                  f" ({total_frames / elapsed if elapsed else 0:.2f} FPS)")
+        return
+
     window_size = int(SAFE_AREA[0] * PIXEL_ASPECT_RATIO * SCALE), int(SAFE_AREA[1] * SCALE)
     print(f"Window size: {window_size}, native {SAFE_AREA}, {PIXEL_ASPECT_RATIO} PAR, {SCALE}x scale")
-    screen = pygame.display.set_mode(window_size)
     title = "Atari 2600 Emulator"
-    pygame.display.set_caption(title)
+    import pygame
+    pygame.init()
+    screen = pygame.display.set_mode(window_size)
     clock = pygame.time.Clock()
 
-    total_frames = 0
     running = True
     while running:
         for event in pygame.event.get():
@@ -941,7 +954,7 @@ def main():
         if args.benchmark and total_frames >= args.benchmark:
             running = False
         # Update window title FPS twice a second, or every 60 frames if unbounded
-        if total_frames % (args.fps // 2 or FPS) == 0:
+        if total_frames % (args.fps // 2 or FPS) == 1:
             pygame.display.set_caption(f"{title} - {clock.get_fps():0.1f} FPS")
         clock.tick(args.fps)
 
