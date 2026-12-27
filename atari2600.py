@@ -898,7 +898,9 @@ def main():
                         const=BENCHMARK_FRAMES, metavar="FRAMES",
                         help="Run for %(metavar)s frames and quit [Default if set: %(const)s]")
     parser.add_argument("--headless", action="store_true",
-                        help="Headless mode, no inputs or display. Implies --fps 0")
+                        help="Full emulation logic without any frontend. Implies --fps 0")
+    parser.add_argument("--dummy", action="store_true",
+                        help="Dummy emulator with constant output, to benchmark the frontend")
     args = parser.parse_args()
     rom: bytes
     if args.rom:
@@ -908,6 +910,9 @@ def main():
         rom = rom_from_hex(TEST_ROMS["scrolling_rainbow"])
     print(f"ROM loaded: {len(rom)} bytes")
     emu = Atari2600(rom)
+
+    if args.dummy:
+        emu.run_frame = lambda: None
 
     start_time = time.perf_counter()
     total_frames = 0

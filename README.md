@@ -73,7 +73,6 @@ Who needs Stella for Adventure?
 - TIA's hottest loop optimization: `(r, g, b)` ⇒ `0x00bbggrr`
 - Pygame inputs control: ESC, SPACE, ENTER, full-screen
 - Tests and instrumentation
-- Headless (no pygame) and Dummy (no emu) mode to ease profiling
 - Bank-switching to support 8K+ ROMs
 - Randomize RIOT on boot: RAM, INTIM
 - Support compressed ROMs
