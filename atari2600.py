@@ -682,6 +682,7 @@ class Tia:
         self.framebuffer = bytearray(160 * 192 * 3)
         self.frame_ready = False
         self.beam_y = 0
+        self.beam_y_last_vsync = 0
 
         # Beam & Sync State
         self.beam_x = 0
@@ -720,6 +721,9 @@ class Tia:
         """0x00: VSYNC (W): pulls beam up on edge rise"""
         new_vsync = bool(val & 0x02)
         if new_vsync and not self.vsync:
+            if self.beam_y_last_vsync != self.beam_y:
+                print(f"VSYNC requested on ({self.beam_x}, {self.beam_y})")
+                self.beam_y_last_vsync = self.beam_y
             # TODO: should wait for 3 full scanlines (and/or?) falling edge
             self.frame_ready = True
             self.beam_y = 0
@@ -782,6 +786,7 @@ class Tia:
 
             if beam_y >= MAX_SCANLINES:
                 # Force new frame as if TV issued it
+                print(f"Forced VSYNC after {MAX_SCANLINES}")
                 self.frame_ready = True
                 beam_y = 0
 
@@ -940,6 +945,9 @@ def main():
             pygame.display.set_caption(f"{title} - {clock.get_fps():0.1f} FPS")
         clock.tick(args.fps)
 
+    elapsed = pygame.time.get_ticks() / 1000.0
+    print(f"Exited after {total_frames} frames in {elapsed:.2f}s"
+          f" ({total_frames / elapsed if elapsed else 0:.2f} FPS)")
     pygame.quit()
 
 
