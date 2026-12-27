@@ -10,7 +10,7 @@
 # ]
 # ///
 """
-Simple Atari 2600 emulator
+Simple Atari 2600 Emulator
 """
 import argparse
 import sys
@@ -72,6 +72,7 @@ FPS = 60
 SCALE = 5
 CRT_ASPECT = (4, 3)  # 4:3 DAR, Display Aspect Ratio. Actually imposed by NTSC / PAL
 PIXEL_ASPECT_RATIO = CRT_ASPECT[0] * SAFE_AREA[1] / (CRT_ASPECT[1] * SAFE_AREA[0])  # 1.6
+CRT_SIZE = int(SAFE_AREA[0] * PIXEL_ASPECT_RATIO), SAFE_AREA[1]
 SCREEN_SIZE = (HORIZONTAL_BLANK + SAFE_AREA[0], SCANLINES)
 BENCHMARK_SECS = 60
 BENCHMARK_FRAMES = BENCHMARK_SECS * FPS
@@ -927,12 +928,11 @@ def main():
                   f" ({total_frames / elapsed if elapsed else 0:.2f} FPS)")
         return
 
-    window_size = int(SAFE_AREA[0] * PIXEL_ASPECT_RATIO * SCALE), int(SAFE_AREA[1] * SCALE)
-    print(f"Window size: {window_size}, native {SAFE_AREA}, {PIXEL_ASPECT_RATIO} PAR, {SCALE}x scale")
-    title = "Atari 2600 Emulator"
     import pygame
     pygame.init()
-    screen = pygame.display.set_mode(window_size)
+    screen = pygame.display.set_mode(CRT_SIZE, pygame.SCALED | pygame.RESIZABLE)
+    print(f"{SAFE_AREA} native pixels, {CRT_SIZE} logical {':'.join(map(str, CRT_ASPECT))}"
+          f" CRT with {PIXEL_ASPECT_RATIO}:1 PAR, {pygame.display.get_window_size()} window")
     clock = pygame.time.Clock()
 
     running = True
@@ -951,7 +951,7 @@ def main():
         emu.run_frame()
 
         frame_surface = pygame.image.frombuffer(emu.tia.framebuffer, SAFE_AREA, "RGB")
-        scaled_surface = pygame.transform.scale(frame_surface, window_size)
+        scaled_surface = pygame.transform.scale(frame_surface, CRT_SIZE)
         screen.blit(scaled_surface, (0, 0))
         pygame.display.flip()
 
@@ -960,7 +960,7 @@ def main():
             running = False
         # Update window title FPS twice a second, or every 60 frames if unbounded
         if total_frames % (args.fps // 2 or FPS) == 1:
-            pygame.display.set_caption(f"{title} - {clock.get_fps():0.1f} FPS")
+            pygame.display.set_caption(f"{str(__doc__).strip()} - {clock.get_fps():0.1f} FPS")
         clock.tick(args.fps)
 
     elapsed = pygame.time.get_ticks() / 1000.0
