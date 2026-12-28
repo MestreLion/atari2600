@@ -21,22 +21,29 @@ from typing import Callable, Protocol
 # Constants
 
 # NTSC specs, in scanlines
-SCANLINES      = 262  # Per frame, simplified
-VERTICAL_SYNC  =   3  # Standard required by NTSC/PAL
-VERTICAL_BLANK =  37  # Convention
-SAFE_SCANLINES = 192  # Recommendation
+TOTAL_SCANLINES = 262  # Per frame, simplified
+VERTICAL_SYNC   =   3  # Standard required by NTSC/PAL. Time to signal frame end, in scanlines
+VERTICAL_BLANK  =  37  # Convention. Time from VSYNC to top of screen, in scanlines
+GAME_HEIGHT     = 192  # Recommendation. Safe number of scanlines all TVs can handle
 # PAL
-# SCANLINES      = 312
-# VERTICAL_SYNC  =   3
-# VERTICAL_BLANK =  45
-# SAFE_SCANLINES = 228
+# TOTAL_SCANLINES = 312
+# VERTICAL_SYNC   =   3
+# VERTICAL_BLANK  =  45
+# GAME_HEIGHT     = 228
 
 # TIA / CRT
-SCANLINE_TICKS = 228  # Hardwired, both NTSC and PAL
-HORIZONTAL_BLANK = 68  # Simplified
-SAFE_AREA = (SCANLINE_TICKS - HORIZONTAL_BLANK, SAFE_SCANLINES)  # (160, 192)
-OVERSCAN = max(0, SCANLINES - VERTICAL_SYNC - VERTICAL_BLANK - SAFE_SCANLINES)  # 30 / 45
-MAX_SCANLINES = SCANLINES + 100  # 362. CRT forced VSYNC, arbitrary. 342 in Stella
+BLANK_LINES = VERTICAL_SYNC + VERTICAL_BLANK  # 40, Time from frame end to visible frame start
+SCANLINES = BLANK_LINES + GAME_HEIGHT  # 232. Scanlines before overscan
+SCANLINE_TICKS = 228  # Hardwired in TIA, "color" clock cycles per line, both NTSC and PAL
+HORIZONTAL_BLANK = 68  # Color cycles between each scanline. Actual draw can be delayed
+GAME_WIDTH = SCANLINE_TICKS - HORIZONTAL_BLANK  # 160, visible pixels
+GAME_AREA = (GAME_WIDTH, GAME_HEIGHT)  # (160, 192)
+GAME_PIXELS = GAME_AREA[0] * GAME_AREA[1]  # 30720 visible pixels
+OVERSCAN = max(0, TOTAL_SCANLINES - SCANLINES)  # 30 NTSC, 36 PAL. Safe for logic, not display
+MAX_SCANLINES = TOTAL_SCANLINES + 100  # 362. CRT forced VSYNC, arbitrary. 342 in Stella
+BEAM_RESET_IDX = -BLANK_LINES * GAME_WIDTH  # -6400. Pixel offset at vertical beam retrace
+PIXEL_SIZE = 3  # Byte length of packed pixel data
+FRAME_BUFFER_SIZE = GAME_PIXELS * PIXEL_SIZE  # 92160 bytes when packed
 
 # General bitwise
 BYTE_BITS = 8
@@ -60,6 +67,7 @@ INITIAL_SP    = -3 & BYTE_MASK  # 0xFD. Arbitrary state on reset, mimics 3 pushe
 
 # Atari 2600 / Bus
 COLOR_CLOCK_RATIO = 3  # Hardwired CPU clock divisor, 3.58 MHz master to TIA, 1.19 MHz to CPU
+HORIZONTAL_BOUNDARY = HORIZONTAL_BLANK - (COLOR_CLOCK_RATIO - 1)  # 66, need special handling
 SYSTEM_SPACE = 0x1000  # First 4096-byte address space reserved for TIA/RIOT
 MAX_ROM_SIZE = (1 << ADDRESS_PINS) - SYSTEM_SPACE  # 4096, 8K total addressable - 4K reserved
 ROM_ORIGIN = SYSTEM_SPACE  # 0x1000. Atari bus maps ROM right after SYSTEM_SPACE
@@ -69,11 +77,9 @@ RAM_SIZE = 128
 
 # Output / Pygame
 FPS = 60
-SCALE = 5
 CRT_ASPECT = (4, 3)  # 4:3 DAR, Display Aspect Ratio. Actually imposed by NTSC / PAL
-PIXEL_ASPECT_RATIO = CRT_ASPECT[0] * SAFE_AREA[1] / (CRT_ASPECT[1] * SAFE_AREA[0])  # 1.6
-CRT_SIZE = int(SAFE_AREA[0] * PIXEL_ASPECT_RATIO), SAFE_AREA[1]
-SCREEN_SIZE = (HORIZONTAL_BLANK + SAFE_AREA[0], SCANLINES)
+PIXEL_ASPECT_RATIO = CRT_ASPECT[0] * GAME_AREA[1] / (CRT_ASPECT[1] * GAME_AREA[0])  # 1.6
+CRT_AREA = int(GAME_AREA[0] * PIXEL_ASPECT_RATIO), GAME_AREA[1]  # (256, 192) for 4:3 CRT
 BENCHMARK_SECS = 60
 BENCHMARK_FRAMES = BENCHMARK_SECS * FPS
 
@@ -679,7 +685,7 @@ class Tia:
     """Television Interface Adaptor and the TV itself"""
     def __init__(self, palette: list[tuple[int, int, int]]):
         # TV behavior, real TIA has no framebuffer or scanline counter
-        self.framebuffer = bytearray(160 * 192 * 3)
+        self.framebuffer = bytearray(FRAME_BUFFER_SIZE)
         self.frame_ready = False
         self.beam_y = 0
         self.beam_y_last_vsync = 0
@@ -713,7 +719,7 @@ class Tia:
 
         self.read_table[0x0C] = lambda: 0x80     # INPT4 (Fire button unpressed)
 
-    def _reg_unimplemented(self, _val) -> None:
+    def _reg_unimplemented(self, _: int):
         pass
 
     # --- Register Write Handlers ---
@@ -763,9 +769,9 @@ class Tia:
         p0_rgb = self.palette[self.colup0 >> 1]
 
         for _ in range(cycles):
-            if HORIZONTAL_BLANK <= beam_x < SCANLINE_TICKS and 40 <= beam_y < 232:
+            if HORIZONTAL_BLANK <= beam_x < SCANLINE_TICKS and 40 <= beam_y < 232:  # BLANK_LINES, SCANLINES
                 px = beam_x - HORIZONTAL_BLANK
-                py = beam_y - 40
+                py = beam_y - 40  # BLANK_LINES
 
                 offset = px - self.p0_x
                 if not self.vblank and 0 <= offset < 8 and (self.grp0 & (0x80 >> offset)):
@@ -796,11 +802,11 @@ class Tia:
 
 class Riot6532:
     def __init__(self):
-        self.ram = bytearray(128)
+        self.ram = bytearray(RAM_SIZE)
         self.swcha = 0xFF  # Joysticks (all bits 1 = centered/unpressed)
         self.swchb = 0x0B  # Console switches (Color TV, Difficulty B)
         self.intim = 0
-        self.interval = 1024
+        self.interval = 1024  # TODO: start value should be random
         self.ticks = 0
 
     def read(self, reg: int) -> int:
@@ -930,10 +936,10 @@ def main():
 
     import pygame
     pygame.init()
-    screen = pygame.display.set_mode(CRT_SIZE, pygame.SCALED | pygame.RESIZABLE)
-    print(f"{SAFE_AREA} native pixels, {CRT_SIZE} logical {':'.join(map(str, CRT_ASPECT))}"
+    screen = pygame.display.set_mode(CRT_AREA, pygame.SCALED | pygame.RESIZABLE)
+    print(f"{GAME_AREA} native pixels, {CRT_AREA} logical {':'.join(map(str, CRT_ASPECT))}"
           f" CRT with {PIXEL_ASPECT_RATIO}:1 PAR, {pygame.display.get_window_size()} window")
-    frame_surface = pygame.image.frombuffer(emu.tia.framebuffer, SAFE_AREA, "RGB")
+    frame_surface = pygame.image.frombuffer(emu.tia.framebuffer, GAME_AREA, "RGB")
     clock = pygame.time.Clock()
 
     running = True
@@ -951,7 +957,7 @@ def main():
 
         emu.run_frame()
 
-        pygame.transform.scale(frame_surface.convert(), CRT_SIZE, screen)
+        pygame.transform.scale(frame_surface.convert(), CRT_AREA, screen)
         pygame.display.flip()
 
         total_frames += 1
