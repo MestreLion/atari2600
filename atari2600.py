@@ -692,6 +692,7 @@ class Tia:
         self.frame_ready = False
         self.beam_y = 0
         self.beam_y_last_vsync = 0
+        self.idx_y = BEAM_RESET_IDX
 
         # Beam & Sync State
         self.beam_x = 0
@@ -736,6 +737,7 @@ class Tia:
             # TODO: should wait for 3 full scanlines (and/or?) falling edge
             self.frame_ready = True
             self.beam_y = 0
+            self.idx_y = BEAM_RESET_IDX
         self.vsync = new_vsync
 
     def _w_vblank(self, val: int):
@@ -771,11 +773,11 @@ class Tia:
         palette = self.palette
         bg_rgb = COLOR_BLACK if self.vblank else palette[self.colubk]
         p0_rgb = palette[self.colup0]
+        idx_y = self.idx_y
 
         for _ in range(cycles):
             if HORIZONTAL_BLANK <= beam_x < SCANLINE_TICKS and 40 <= beam_y < 232:  # BLANK_LINES, SCANLINES
                 px = beam_x - HORIZONTAL_BLANK
-                py = beam_y - 40  # BLANK_LINES
 
                 offset = px - self.p0_x
                 if not self.vblank and 0 <= offset < 8 and (self.grp0 & (0x80 >> offset)):
@@ -783,13 +785,13 @@ class Tia:
                 else:
                     rgb = bg_rgb
 
-                idx = py * 160 + px  # GAME_WIDTH
-                fb[idx] = rgb
+                fb[idx_y + px] = rgb
 
             beam_x += 1
             if beam_x == SCANLINE_TICKS:
                 beam_x = 0
                 beam_y += 1
+                idx_y += GAME_WIDTH
                 self.wsync = False
 
             if beam_y >= MAX_SCANLINES:
@@ -797,7 +799,9 @@ class Tia:
                 print(f"Forced VSYNC after {MAX_SCANLINES}")
                 self.frame_ready = True
                 beam_y = 0
+                idx_y = BEAM_RESET_IDX
 
+        self.idx_y = idx_y
         self.beam_x = beam_x
         self.beam_y = beam_y
 
