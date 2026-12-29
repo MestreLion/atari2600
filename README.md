@@ -65,12 +65,11 @@ Who needs Stella for Adventure?
 
 ### To-do, in no particular order:
 - `Decimal Binary Mode` in 6507
-- More dispatchers, more constants!
+- More dispatchers, mirrors, constants!
 - TIA / RIOT full implementation
 - Improve TIA scanline / vsync handling (more flexible overscan)
 - Decouple Pygame from main
 - Get Addressing Mode from opcode in 6502
-- TIA's hottest loop optimization: `(r, g, b)` ⇒ `0x00bbggrr`
 - Pygame inputs control: ESC, SPACE, ENTER, full-screen
 - Tests and instrumentation
 - Bank-switching to support 8K+ ROMs
@@ -79,3 +78,5 @@ Who needs Stella for Adventure?
 - Logging for all messages
 - Convert to multi-module package once ~1000 threshold met
 - Sounds! Music! Joy!
+- Hottest loop pt 2: precompute everything on registers writes, wsync awareness,
+  pass globals and attribs as private

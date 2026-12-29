@@ -13,9 +13,10 @@
 Simple Atari 2600 Emulator
 """
 import argparse
+import array
 import sys
 import time
-from typing import Callable, Protocol
+from typing import Callable, Protocol, Sequence
 
 ##########################################################################################
 # Constants
@@ -42,8 +43,8 @@ GAME_PIXELS = GAME_AREA[0] * GAME_AREA[1]  # 30720 visible pixels
 OVERSCAN = max(0, TOTAL_SCANLINES - SCANLINES)  # 30 NTSC, 36 PAL. Safe for logic, not display
 MAX_SCANLINES = TOTAL_SCANLINES + 100  # 362. CRT forced VSYNC, arbitrary. 342 in Stella
 BEAM_RESET_IDX = -BLANK_LINES * GAME_WIDTH  # -6400. Pixel offset at vertical beam retrace
-PIXEL_SIZE = 3  # Byte length of packed pixel data
-FRAME_BUFFER_SIZE = GAME_PIXELS * PIXEL_SIZE  # 92160 bytes when packed
+PIXEL_SIZE = 4  # Byte length of each pixel and palette entry
+FRAMEBUFFER_SIZE = GAME_PIXELS * PIXEL_SIZE  # 92160 bytes when packed
 
 # General bitwise
 BYTE_BITS = 8
@@ -86,11 +87,10 @@ BENCHMARK_FRAMES = BENCHMARK_SECS * FPS
 # Stella's default NTSC palette (PaletteHandler::ourNTSCPalette)
 # https://github.com/stella-emu/stella/blob/master/src/common/PaletteHandler.cxx
 # (technically belongs to the TIA constants)
-NTSC_PALETTE: list[tuple[int, int, int]] = [
-    (BYTE_MASK & (c >> BYTE_BITS * 2),
-     BYTE_MASK & (c >> BYTE_BITS),
-     BYTE_MASK & c)
-    for c in (
+# BGRA = b\xBB\xGG\xRR\xFF = 0xFFRRGGBB
+type Palette = Sequence[int]
+NTSC_PALETTE: Palette = tuple(
+    0xFF000000 | c for c in (
         0x000000, 0, 0x4a4a4a, 0, 0x6f6f6f, 0, 0x8e8e8e, 0,
         0xaaaaaa, 0, 0xc0c0c0, 0, 0xd6d6d6, 0, 0xececec, 0,
         0x484800, 0, 0x69690f, 0, 0x86861d, 0, 0xa2a22a, 0,
@@ -123,9 +123,12 @@ NTSC_PALETTE: list[tuple[int, int, int]] = [
         0xa0ab4f, 0, 0xb7c25f, 0, 0xccd86e, 0, 0xe0ec7c, 0,
         0x482c00, 0, 0x694d14, 0, 0x866a26, 0, 0xa28638, 0,
         0xbb9f47, 0, 0xd2b656, 0, 0xe8cc63, 0, 0xfce070, 0
-    )[::2]
-]
-
+    )[::2] for _ in range(2)
+)
+assert len(NTSC_PALETTE) >= BYTE_SIZE, f"Palette requires at least {BYTE_SIZE} entries"
+assert max(c.bit_length() for c in NTSC_PALETTE) == PIXEL_SIZE * BYTE_BITS, \
+        f"Palette entries must be at most {PIXEL_SIZE * BYTE_BITS} bits"
+COLOR_BLACK = NTSC_PALETTE[0]
 
 ##########################################################################################
 # Test ROMs
@@ -683,9 +686,9 @@ class Cpu6507:
 
 class Tia:
     """Television Interface Adaptor and the TV itself"""
-    def __init__(self, palette: list[tuple[int, int, int]]):
+    def __init__(self, palette: Palette):
         # TV behavior, real TIA has no framebuffer or scanline counter
-        self.framebuffer = bytearray(FRAME_BUFFER_SIZE)
+        self.framebuffer = array.array("I", [COLOR_BLACK] * GAME_PIXELS)
         self.frame_ready = False
         self.beam_y = 0
         self.beam_y_last_vsync = 0
@@ -765,8 +768,9 @@ class Tia:
         fb = self.framebuffer
         beam_x = self.beam_x
         beam_y = self.beam_y
-        bg_rgb = (0, 0, 0) if self.vblank else self.palette[self.colubk >> 1]
-        p0_rgb = self.palette[self.colup0 >> 1]
+        palette = self.palette
+        bg_rgb = COLOR_BLACK if self.vblank else palette[self.colubk]
+        p0_rgb = palette[self.colup0]
 
         for _ in range(cycles):
             if HORIZONTAL_BLANK <= beam_x < SCANLINE_TICKS and 40 <= beam_y < 232:  # BLANK_LINES, SCANLINES
@@ -779,10 +783,8 @@ class Tia:
                 else:
                     rgb = bg_rgb
 
-                idx = (py * 160 + px) * 3
-                fb[idx] = rgb[0]
-                fb[idx + 1] = rgb[1]
-                fb[idx + 2] = rgb[2]
+                idx = py * 160 + px  # GAME_WIDTH
+                fb[idx] = rgb
 
             beam_x += 1
             if beam_x == SCANLINE_TICKS:
@@ -848,7 +850,7 @@ class Riot6532:
 
 class Atari2600:
     """Main emulator class, acting as the bus for all components"""
-    def __init__(self, rom: bytes):
+    def __init__(self, rom: bytes, palette: Palette = NTSC_PALETTE):
         # TODO: create a dedicated Cartridge class when adding bank-switching
         # 2K cartridges lack A11 address line, so it automatically mirrors data to 4K
         # For simplicity, duplicate its data here instead of masking A11 on read()
@@ -858,9 +860,12 @@ class Atari2600:
             raise NotImplementedError(f"Unsupported ROM size: expected {MAX_ROM_SIZE} or"
                                       f" {MAX_ROM_SIZE // 2}, got {size} bytes")
         self.rom = rom
-        self.tia = Tia(NTSC_PALETTE)
+        self.tia = Tia(palette)
         self.riot = Riot6532()
         self.cpu = Cpu6507(self)
+
+        # Re-exporting the attributes needed by the frontend
+        self.framebuffer = self.tia.framebuffer
 
     def read(self, addr: int) -> int:
         addr &= 0x1FFF
@@ -939,7 +944,8 @@ def main():
     screen = pygame.display.set_mode(CRT_AREA, pygame.SCALED | pygame.RESIZABLE)
     print(f"{GAME_AREA} native pixels, {CRT_AREA} logical {':'.join(map(str, CRT_ASPECT))}"
           f" CRT with {PIXEL_ASPECT_RATIO}:1 PAR, {pygame.display.get_window_size()} window")
-    frame_surface = pygame.image.frombuffer(emu.tia.framebuffer, GAME_AREA, "RGB")
+    # TODO: Check actual display format and convert emu.tia.palette if needed
+    frame_surface = pygame.image.frombuffer(emu.framebuffer, GAME_AREA, "BGRA")
     clock = pygame.time.Clock()
 
     running = True
@@ -956,8 +962,7 @@ def main():
         if not running: break
 
         emu.run_frame()
-
-        pygame.transform.scale(frame_surface.convert(), CRT_AREA, screen)
+        pygame.transform.scale(frame_surface, CRT_AREA, screen)
         pygame.display.flip()
 
         total_frames += 1
