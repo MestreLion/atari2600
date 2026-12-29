@@ -775,31 +775,41 @@ class Tia:
         p0_rgb = palette[self.colup0]
         idx_y = self.idx_y
 
-        for _ in range(cycles):
-            if HORIZONTAL_BLANK <= beam_x < SCANLINE_TICKS and 40 <= beam_y < 232:  # BLANK_LINES, SCANLINES
+        visible_line = BLANK_LINES <= beam_y < SCANLINES
+        if not visible_line:
+            beam_x += cycles
+        elif beam_x == HORIZONTAL_BOUNDARY:  # Crossing it would miss beam_x == 68 (px=0)
+            offset = -self.p0_x
+            if not self.vblank and 0 <= offset < 8 and (self.grp0 & (0x80 >> offset)):
+                fb[idx_y] = p0_rgb
+            else:
+                fb[idx_y] = bg_rgb
+            beam_x += cycles
+        elif beam_x >= HORIZONTAL_BLANK:  # Regular visible area, hottest path of all!
+            for _ in range(cycles):
                 px = beam_x - HORIZONTAL_BLANK
 
                 offset = px - self.p0_x
                 if not self.vblank and 0 <= offset < 8 and (self.grp0 & (0x80 >> offset)):
-                    rgb = p0_rgb
+                    fb[idx_y + px] = p0_rgb
                 else:
-                    rgb = bg_rgb
+                    fb[idx_y + px] = bg_rgb
+                beam_x += 1
+        else:  # Visible line within HORIZONTAL_BLANK
+            beam_x += cycles
 
-                fb[idx_y + px] = rgb
+        if beam_x >= SCANLINE_TICKS:
+            beam_x = 0
+            beam_y += 1
+            idx_y += GAME_WIDTH
+            self.wsync = False
 
-            beam_x += 1
-            if beam_x == SCANLINE_TICKS:
-                beam_x = 0
-                beam_y += 1
-                idx_y += GAME_WIDTH
-                self.wsync = False
-
-            if beam_y >= MAX_SCANLINES:
-                # Force new frame as if TV issued it
-                print(f"Forced VSYNC after {MAX_SCANLINES}")
-                self.frame_ready = True
-                beam_y = 0
-                idx_y = BEAM_RESET_IDX
+        if beam_y >= MAX_SCANLINES:
+            # Force new frame as if TV issued it
+            print(f"Forced VSYNC after {MAX_SCANLINES}")
+            self.frame_ready = True
+            beam_y = 0
+            idx_y = BEAM_RESET_IDX
 
         self.idx_y = idx_y
         self.beam_x = beam_x
