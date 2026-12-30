@@ -14,9 +14,12 @@ Simple Atari 2600 Emulator
 """
 import argparse
 import array
+import logging
 import sys
 import time
 from typing import Callable, Protocol, Sequence
+
+logger = logging.getLogger(__name__)
 
 ##########################################################################################
 # Constants
@@ -138,6 +141,7 @@ TEST_ROMS = {
         "A9 02 85 02 85 00 85 02 85 02 85 02 A9 00 85 00 "
         "E6 80 A4 80 A2 E5 84 09 85 02 C8 CA D0 F8 4C 00 10",
 }
+DEFAULT_ROM = "scrolling_rainbow"  # Default and so far the only one
 
 
 def rom_from_hex(hexstring: str, entry_point: int = ROM_ORIGIN) -> bytes:
@@ -732,7 +736,7 @@ class Tia:
         new_vsync = bool(val & 0x02)
         if new_vsync and not self.vsync:
             if self.beam_y_last_vsync != self.beam_y:
-                print(f"VSYNC requested on ({self.beam_x}, {self.beam_y})")
+                logger.debug("VSYNC requested on (%s, %s)", self.beam_x, self.beam_y)
                 self.beam_y_last_vsync = self.beam_y
             # TODO: should wait for 3 full scanlines (and/or?) falling edge
             self.frame_ready = True
@@ -806,7 +810,7 @@ class Tia:
 
         if beam_y >= MAX_SCANLINES:
             # Force new frame as if TV issued it
-            print(f"Forced VSYNC after {MAX_SCANLINES}")
+            logger.warning("Forced VSYNC emitted after %s scanlines", MAX_SCANLINES)
             self.frame_ready = True
             beam_y = 0
             idx_y = BEAM_RESET_IDX
@@ -917,6 +921,12 @@ class Atari2600:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("-q", "--quiet", dest="loglevel", action="store_const",
+                       const=logging.WARNING, default=logging.INFO,
+                       help="Suppress informative messages.")
+    group.add_argument("-v", "--verbose", dest="loglevel", action="store_const",
+                       const=logging.DEBUG, help="Verbose mode, output extra info.")
     parser.add_argument("--fps", default=FPS, type=int,
                         help="Target FPS, 0 for unrestricted [Default: %(default)s]")
     parser.add_argument("rom", nargs="?", help="ROM file, otherwise runs a built-in demo")
@@ -928,13 +938,15 @@ def main():
     parser.add_argument("--dummy", action="store_true",
                         help="Dummy emulator with constant output, to benchmark the frontend")
     args = parser.parse_args()
+    logging.basicConfig(level=args.loglevel, format="%(levelname)s: %(message)s")
+
     rom: bytes
     if args.rom:
         with open(args.rom, "rb") as f:
             rom = f.read()
     else:
-        rom = rom_from_hex(TEST_ROMS["scrolling_rainbow"])
-    print(f"ROM loaded: {len(rom)} bytes")
+        rom = rom_from_hex(TEST_ROMS[DEFAULT_ROM])
+    logger.debug("%s bytes ROM loaded: %s", len(rom), args.rom or f"{DEFAULT_ROM} demo")
     emu = Atari2600(rom)
 
     if args.dummy:
@@ -949,15 +961,16 @@ def main():
                 total_frames += 1
         finally:
             elapsed = time.perf_counter() - start_time
-            print(f"Exited after {total_frames} frames in {elapsed:.2f}s"
-                  f" ({total_frames / elapsed if elapsed else 0:.2f} FPS)")
+            logger.info("Exited after %s frames in %.2fs (%.2f FPS)",
+                        total_frames, elapsed, total_frames / elapsed if elapsed else 0)
         return
 
     import pygame
     pygame.init()
     screen = pygame.display.set_mode(CRT_AREA, pygame.SCALED | pygame.RESIZABLE)
-    print(f"{GAME_AREA} native pixels, {CRT_AREA} logical {':'.join(map(str, CRT_ASPECT))}"
-          f" CRT with {PIXEL_ASPECT_RATIO}:1 PAR, {pygame.display.get_window_size()} window")
+    logger.debug("%s native pixels, %s logical %s CRT with %.1f PAR in a %s window",
+                 GAME_AREA, CRT_AREA, ':'.join(map(str, CRT_ASPECT)), PIXEL_ASPECT_RATIO,
+                 pygame.display.get_window_size())
     # TODO: Check actual display format and convert emu.tia.palette if needed
     frame_surface = pygame.image.frombuffer(emu.framebuffer, GAME_AREA, "BGRA")
     clock = pygame.time.Clock()
@@ -988,8 +1001,8 @@ def main():
         clock.tick(args.fps)
 
     elapsed = pygame.time.get_ticks() / 1000.0
-    print(f"Exited after {total_frames} frames in {elapsed:.2f}s"
-          f" ({total_frames / elapsed if elapsed else 0:.2f} FPS)")
+    logger.info("Exited after %s frames in %.2fs (%.2f FPS)",
+                total_frames, elapsed, total_frames / elapsed if elapsed else 0)
     pygame.quit()
 
 
